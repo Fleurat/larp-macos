@@ -39,10 +39,10 @@ larp_require() {
 # CrossOver: the D3DMetal in its lib/apple_gptk/ (the one the game loads; lib/apple_gptk3/ is an older 3.0)
 # must be 4 or newer (the descriptor heap the replacement shaders are built for, MetalFX). Other versions
 # than the tested ones only get a notice. Sets larp_d3dmetal (that D3DMetal's wine/x86_64-windows folder).
-LARP_TESTED_CROSSOVER="27.0.0.41303"
-LARP_TESTED_D3DMETAL="4.0b3"
+LARP_TESTED_CROSSOVER="27.0.0.41428"
+LARP_TESTED_D3DMETAL="4.0b4"
 LARP_MIN_D3DMETAL=4
-LARP_MIN_CROSSOVER="27.0.0.41303"   # CrossOver Preview's build: the tested one, the latest when this was made
+LARP_MIN_CROSSOVER="27.0.0.41303"   # CrossOver Preview's build: the oldest one this was tested with
 
 # Whether dotted version $1 is at least $2 (each part compared as a number; missing parts are 0).
 larp_version_at_least() {

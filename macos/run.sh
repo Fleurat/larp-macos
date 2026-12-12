@@ -27,7 +27,7 @@
 #   LARP_SKIP_CHECKS        0                   1: run anyway below Apple M3 / macOS 27 / CrossOver Preview
 #                                               27.0.0.41303 / D3DMetal 4, or with a game version other
 #                                               than 1.0.2.1 (untested)
-#   (CrossOver 27.0.0.41303 with D3DMetal 4.0b3 is what was tested; newer ones get a notice at each launch)
+#   (CrossOver 27.0.0.41428 with D3DMetal 4.0b4 is what was tested; other ones get a notice at each launch)
 #
 # CrossOver, Wine, Rosetta
 #   CX_APP                  /Applications/CrossOver Preview.app   the CrossOver to run in

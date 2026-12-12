@@ -13,7 +13,7 @@ larp, the macOS compatibility patches and the supported game build were tested t
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/requirements-dark.svg">
-  <img alt="Mac: Apple M3 or newer (enforced), M5 Pro or better recommended. Memory: 24 GB or more; recommended 32 GB for Series S, 48 GB for Series X. macOS: 27 or newer (enforced), tested with 27.2.1. CrossOver: Preview 27.0.0.41303 or newer with D3DMetal 4 or newer (enforced), tested with D3DMetal 4.0b3. Title: your own Xbox Series files at the supported build (enforced)." src="docs/requirements-light.svg" width="100%">
+  <img alt="Mac: Apple M3 or newer (enforced), M5 Pro or better recommended. Memory: 24 GB or more; recommended 32 GB for Series S, 48 GB for Series X. macOS: 27 or newer (enforced), tested with 27.2.1. CrossOver: Preview 27.0.0.41303 or newer with D3DMetal 4 or newer (enforced), tested with Preview 27.0.0.41428 and D3DMetal 4.0b4. Title: your own Xbox Series files at the supported build (enforced)." src="docs/requirements-light.svg" width="100%">
 </picture>
 
 <details>

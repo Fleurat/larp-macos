@@ -13,7 +13,7 @@ rows = [
      "Recommended: 32 GB for Series S, 48 GB for Series X."),
     ("macOS", "27 or newer", True, "Tested with 27.2.1."),
     ("CrossOver", "Preview 27.0.0.41303 or newer, D3DMetal 4 or newer", True,
-     "Tested with D3DMetal 4.0b3. Newer versions run, with an “untested” notice."),
+     "Tested with Preview 27.0.0.41428 and D3DMetal 4.0b4. Other versions run, with an “untested” notice."),
     ("Title", "Your own Xbox Series files, at the supported build", True, ""),
 ]
 

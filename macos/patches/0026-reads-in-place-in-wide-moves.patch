@@ -1,0 +1,238 @@
+Local (macOS): reads of title memory in place copied in 16-byte moves. Switch: LARP_WIDE_COPY=1.
+
+larp copies title memory into its own with one `rep movsb` (crates/larp-gpu/src/safecopy.rs): the fed graphics
+heap's ranges, buffer refreshes and copy steps, about 12,000 copies a frame in the title's world. Rosetta runs
+`rep movsb` a byte at a time: 2.4 to 3.1 GB a second on an M5 under CrossOver Preview, where the same bytes go
+at 24 to 100 GB a second in 16-byte moves (macos benchmark, 256 bytes to 1 MB a copy).
+
+With the switch on the copy is a second routine: 64 bytes a turn in four 16-byte moves, then 16, the last 16
+bytes of the range stored last, and two overlapping moves or single bytes under 16. A fault is taken from any
+of its instructions (the handler compared one address before, now also a range) and goes to the same failure
+return, after which the kernel reads the range as before. The first routine stays for the switch off.
+
+Measured in the title's world on that M5, the switch turned off and on in one run, 20 s a phase, three rounds:
+48 MB a frame go through this copy in about 5,600 copies; 64.5 to 65.1 ms a frame without the switch, 60.4 to
+63.5 ms with it. Most of the copies are made by threads the frame does not wait for.
+---
+diff --git a/crates/larp-gpu/src/safecopy.rs b/crates/larp-gpu/src/safecopy.rs
+index 0fc6617..4aa14d2 100644
+--- a/crates/larp-gpu/src/safecopy.rs
++++ b/crates/larp-gpu/src/safecopy.rs
+@@ -39,6 +39,12 @@
+ //! failure return, and the kernel then reads the range. The reads above
+ //! expect none; one reader relies on it ([`copy_known`] of memory that
+ //! may be gone). Guard pages and stack overflows are not taken.
++//!
++//! Local (macOS): `LARP_WIDE_COPY=1` copies with 16-byte moves instead
++//! ([`WIDE`]). Rosetta runs `rep movsb` a byte at a time, 2.4 to 3.1 GB a
++//! second on an M5 where the same bytes go at 24 to 100 GB a second in
++//! 16-byte moves. The routine's whole body is then where a fault is
++//! taken from; nothing else changes.
+ 
+ #[cfg(target_arch = "x86_64")]
+ std::arch::global_asm!(
+@@ -72,6 +78,105 @@ std::arch::global_asm!(
+     ".seh_endproc",
+ );
+ 
++// The same copy in 16-byte moves (`LARP_WIDE_COPY`): 64 bytes a turn, then
++// 16, and the last 16 bytes of the range, taken first, stored last (they
++// overlap what the turns stored with the same bytes). Under 16 bytes: two
++// moves of 8 or of 4 that overlap, or single bytes. Only volatile
++// registers and the two pushed; nothing more is pushed, so a fault at any
++// instruction from `larp_read_in_place_wide_at` to
++// `larp_read_in_place_wide_end` can go on at the failure return.
++#[cfg(target_arch = "x86_64")]
++std::arch::global_asm!(
++    ".section .text,\"xr\"",
++    ".p2align 4",
++    ".globl larp_read_in_place_wide",
++    ".def larp_read_in_place_wide; .scl 2; .type 32; .endef",
++    ".seh_proc larp_read_in_place_wide",
++    "larp_read_in_place_wide:",
++    "push rdi",
++    ".seh_pushreg rdi",
++    "push rsi",
++    ".seh_pushreg rsi",
++    ".seh_endprologue",
++    "mov rdi, rcx",
++    "mov rsi, rdx",
++    "mov rcx, r8",
++    ".globl larp_read_in_place_wide_at",
++    "larp_read_in_place_wide_at:",
++    "cmp rcx, 16",
++    "jb 5f",
++    "movdqu xmm4, xmmword ptr [rsi + rcx - 16]",
++    "lea rdx, [rdi + rcx - 16]",
++    "cmp rcx, 64",
++    "jb 3f",
++    "2:",
++    "movdqu xmm0, xmmword ptr [rsi]",
++    "movdqu xmm1, xmmword ptr [rsi + 16]",
++    "movdqu xmm2, xmmword ptr [rsi + 32]",
++    "movdqu xmm3, xmmword ptr [rsi + 48]",
++    "movdqu xmmword ptr [rdi], xmm0",
++    "movdqu xmmword ptr [rdi + 16], xmm1",
++    "movdqu xmmword ptr [rdi + 32], xmm2",
++    "movdqu xmmword ptr [rdi + 48], xmm3",
++    "add rsi, 64",
++    "add rdi, 64",
++    "sub rcx, 64",
++    "cmp rcx, 64",
++    "jae 2b",
++    "3:",
++    "cmp rcx, 16",
++    "jb 4f",
++    "movdqu xmm0, xmmword ptr [rsi]",
++    "movdqu xmmword ptr [rdi], xmm0",
++    "add rsi, 16",
++    "add rdi, 16",
++    "sub rcx, 16",
++    "jmp 3b",
++    "4:",
++    "movdqu xmmword ptr [rdx], xmm4",
++    "jmp 9f",
++    "5:",
++    "cmp rcx, 8",
++    "jb 6f",
++    "mov rax, qword ptr [rsi]",
++    "mov r8, qword ptr [rsi + rcx - 8]",
++    "mov qword ptr [rdi], rax",
++    "mov qword ptr [rdi + rcx - 8], r8",
++    "jmp 9f",
++    "6:",
++    "cmp rcx, 4",
++    "jb 7f",
++    "mov eax, dword ptr [rsi]",
++    "mov r8d, dword ptr [rsi + rcx - 4]",
++    "mov dword ptr [rdi], eax",
++    "mov dword ptr [rdi + rcx - 4], r8d",
++    "jmp 9f",
++    "7:",
++    "test rcx, rcx",
++    "jz 9f",
++    "8:",
++    "movzx eax, byte ptr [rsi]",
++    "mov byte ptr [rdi], al",
++    "inc rsi",
++    "inc rdi",
++    "dec rcx",
++    "jnz 8b",
++    "9:",
++    ".globl larp_read_in_place_wide_end",
++    "larp_read_in_place_wide_end:",
++    "xor eax, eax",
++    "pop rsi",
++    "pop rdi",
++    "ret",
++    ".globl larp_read_in_place_wide_fault",
++    "larp_read_in_place_wide_fault:",
++    "mov eax, 1",
++    "pop rsi",
++    "pop rdi",
++    "ret",
++    ".seh_endproc",
++);
++
+ #[cfg(target_arch = "x86_64")]
+ unsafe extern "C" {
+     /// Copies `len` bytes from `src` to `dst`; 0 if done, 1 if a page
+@@ -80,6 +185,37 @@ unsafe extern "C" {
+     /// The copy instruction, and where a fault in it goes on.
+     static larp_read_in_place_at: u8;
+     static larp_read_in_place_fault: u8;
++    /// The same in 16-byte moves (`LARP_WIDE_COPY`).
++    fn larp_read_in_place_wide(dst: *mut u8, src: *const u8, len: usize) -> u32;
++    /// Its instructions that touch memory lie from the first to the
++    /// second; where a fault in them goes on.
++    static larp_read_in_place_wide_at: u8;
++    static larp_read_in_place_wide_end: u8;
++    static larp_read_in_place_wide_fault: u8;
++}
++
++/// Local (macOS): the copy is made in 16-byte moves (`LARP_WIDE_COPY=1`,
++/// read at the first copy).
++pub static WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// The copy in place, by the routine [`WIDE`] chooses: 0 if done, 1 if a
++/// page faulted (part of `dst` may be written).
++///
++/// # Safety
++/// `dst` is mapped writable memory of `len` bytes that the source does not
++/// overlap, and [`install`] has run.
++#[cfg(target_arch = "x86_64")]
++#[inline]
++unsafe fn copy_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32 {
++    // SAFETY: the caller's; a fault in either routine goes to its failure
++    // return.
++    unsafe {
++        if WIDE.load(std::sync::atomic::Ordering::Relaxed) {
++            larp_read_in_place_wide(dst, src, len)
++        } else {
++            larp_read_in_place(dst, src, len)
++        }
++    }
+ }
+ 
+ #[cfg(target_arch = "x86_64")]
+@@ -98,12 +234,18 @@ fn install() {
+                 return EXCEPTION_CONTINUE_SEARCH;
+             }
+             let context = &mut *(*info).ContextRecord;
+-            if context.Rip as usize != std::ptr::addr_of!(larp_read_in_place_at) as usize {
+-                return EXCEPTION_CONTINUE_SEARCH;
+-            }
++            let at = context.Rip as usize;
+             // Not expected (the source is known readable, the destination
+             // is ours): the kernel reads the range, as it would have.
+-            context.Rip = std::ptr::addr_of!(larp_read_in_place_fault) as u64;
++            if at == std::ptr::addr_of!(larp_read_in_place_at) as usize {
++                context.Rip = std::ptr::addr_of!(larp_read_in_place_fault) as u64;
++            } else if at >= std::ptr::addr_of!(larp_read_in_place_wide_at) as usize
++                && at < std::ptr::addr_of!(larp_read_in_place_wide_end) as usize
++            {
++                context.Rip = std::ptr::addr_of!(larp_read_in_place_wide_fault) as u64;
++            } else {
++                return EXCEPTION_CONTINUE_SEARCH;
++            }
+             EXCEPTION_CONTINUE_EXECUTION
+         }
+     }
+@@ -112,6 +254,10 @@ fn install() {
+     // faulted on our copy instruction to that routine's failure return.
+     ONCE.call_once(|| unsafe {
+         AddVectoredExceptionHandler(1, Some(on_fault));
++        if std::env::var("LARP_WIDE_COPY").is_ok_and(|v| !matches!(v.trim(), "" | "0")) {
++            WIDE.store(true, std::sync::atomic::Ordering::Relaxed);
++            tracing::info!("reads of title memory in place: copied in 16-byte moves (LARP_WIDE_COPY)");
++        }
+     });
+ }
+ 
+@@ -276,7 +422,7 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
+         install();
+         // SAFETY: `dst` is the caller's mapped writable memory of `len`
+         // bytes; a fault reading the source goes to the failure return.
+-        unsafe { larp_read_in_place(dst, src, len) == 0 }
++        unsafe { copy_in_place(dst, src, len) == 0 }
+     }
+     #[cfg(not(target_arch = "x86_64"))]
+     {
+@@ -321,7 +467,7 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
+             // bytes; the source is committed readable memory of the
+             // title's for the run (a fault goes to the failure return).
+             let done = crate::vmcalls::timed(
+-                || unsafe { larp_read_in_place(dst, src, len) } == 0,
++                || unsafe { copy_in_place(dst, src, len) } == 0,
+                 |_| crate::vmcalls::Vm::ReadInPlace,
+             );
+             step_read(if done { how::HEAPS } else { how::FAULTED });
+@@ -354,7 +500,7 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
+         // hand, or shown by views the runtime mapped committed, and stay
+         // committed while `_held` is held.
+         let done = crate::vmcalls::timed(
+-            || unsafe { larp_read_in_place(dst, src, len) } == 0,
++            || unsafe { copy_in_place(dst, src, len) } == 0,
+             |_| crate::vmcalls::Vm::ReadInPlace,
+         );
+         step_read(if done { taken } else { how::FAULTED });

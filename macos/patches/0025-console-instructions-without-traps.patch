@@ -1,0 +1,256 @@
+Local (macOS): the title's console-only instructions that trap under Rosetta, taken out of its code before it
+runs. Switch: LARP_TRAP_FREE=1 (off: the title's code is left as it is and the loader's handler emulates them).
+
+The title was compiled for the console's processor and uses clzero, monitorx and mwaitx, which Rosetta does not
+have: each raises an illegal-instruction exception that larp's handler emulates. Measured on an M5 under
+CrossOver Preview: 15 to 24 microseconds a trap, every one through the process's single Rosetta exception
+thread, and 1,500 to 2,000 traps a frame in the world. The title's render thread spent the last quarter of
+each frame in them and the eight recording threads about a quarter of their active time.
+
+All ten clzero are in one function of build 1.0.2.1 (title+0x4e8aa10, the reset of a command context: it zeroes
+the cache lines from the context's 0x40th byte to its 0x7440th in five loops, stores two 32-byte zeros and sets
+one field). It is detoured to a function that makes the same stores without clzero. The four monitorx and mwaitx
+are in the title's wait for a fence's value (title+0x4fb0ad0) and become a three-byte no-op and pause + no-op,
+which is what the handler made of them.
+
+The places are compared with the image's bytes before anything is written, so another build is left as it is.
+The replacement is checked in every run: the title's own function does the first resets, the replacement does the
+same to a copy of what the context held, and it takes over only once the two have left the same bytes 16 times in
+a row (the log says so; a difference is logged and the title's own function keeps the work).
+
+Measured in the title's world on that M5 (24 GB), the switch turned off and on in one run, 20 s a phase: 78 to
+82 ms a frame without it and 60 to 64 ms with it in one place (12.4 to 16.1 frames a second), 113 to 125 ms
+and 96 to 108 ms in a heavier one.
+---
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index 88664f1..5c7c9e2 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -5,6 +5,7 @@
+ 
+ mod agility;
+ mod census;
++mod console_free;
+ mod copyback;
+ mod heap_events;
+ mod hooks;
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+index 3bb24cb..5645bf0 100644
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -187,6 +187,9 @@ pub fn run(
+     crate::hooks::speech(&hash, image.base());
+     crate::hooks::video_planes(&hash, image.base());
+     crate::heap_events::heap_events(&hash, image.base());
++    // Local (macOS): the title's console-only instructions that trap under Rosetta, taken out of its
++    // code (`LARP_TRAP_FREE=1`). After every hook above, so it sees the code as they left it.
++    crate::console_free::install(&hash, image.base());
+     let late = LateDlls {
+         host: resolver.host.clone(),
+         title_dir: title_dir.to_owned(),
+diff --git a/apps/larp/src/console_free.rs b/apps/larp/src/console_free.rs
+new file mode 100644
+index 0000000..4213585
+--- /dev/null
++++ b/apps/larp/src/console_free.rs
+@@ -0,0 +1,200 @@
++//! Local (macOS): the title's console-only instructions that trap under Rosetta, taken out of its code
++//! before it runs (`LARP_TRAP_FREE=1`).
++//!
++//! The title was compiled for the console's processor and uses `clzero`, `monitorx` and `mwaitx`. Rosetta has
++//! none of them: each raises an illegal-instruction exception, which the loader's handler emulates
++//! (`larp_loader`'s `console_insn`). Under Rosetta and Wine one such trap measured 15 to 24 microseconds, each
++//! through the process's one exception thread, and the title took 1,500 to 2,000 a frame: its render thread
++//! spent the last quarter of every frame in them, and the recording threads about a quarter of their time.
++//!
++//! All ten `clzero` are in one function, the reset of a command context: five loops that zero the cache lines
++//! from the context's 0x40th byte to its 0x7440th, two 32-byte stores and one field. It is detoured to
++//! [`reset`], which does the same with plain stores. The four `monitorx` and `mwaitx` are in the title's wait
++//! for a fence's value and become a no-op and a `pause`: what the handler made of them, without the trap.
++//!
++//! The addresses are those of one build (its hash). The bytes there are compared before anything is written,
++//! so another build is left as it is. And [`reset`] is not taken on trust: in every run the title's own
++//! function does the first resets, ours does the same to a copy of what the context held, and only when the
++//! two have left the same bytes [`TRIALS`] times in a row does ours do the work ([`trial`]).
++
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
++
++/// The build the addresses below were read from.
++const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
++
++/// The context reset, and its first two instructions (`lea rax, [rcx+40h]`, `lea r10, [rcx+39C0h]`): what the
++/// detour's jump displaces.
++const RESET_RVA: usize = 0x4e8_aa10;
++const RESET_ENTRY: [u8; 11] = [0x48, 0x8d, 0x41, 0x40, 0x4c, 0x8d, 0x91, 0xc0, 0x39, 0x00, 0x00];
++
++/// The wait for a fence's value: its two `monitorx` (to a three-byte no-op) and its two `mwaitx` (to `pause`
++/// and a no-op).
++const WAITS: [(usize, [u8; 3], [u8; 3]); 4] = [
++    (0x4fb_0bd7, [0x0f, 0x01, 0xfa], [0x0f, 0x1f, 0x00]),
++    (0x4fb_0c00, [0x0f, 0x01, 0xfb], [0xf3, 0x90, 0x90]),
++    (0x4fb_0d21, [0x0f, 0x01, 0xfa], [0x0f, 0x1f, 0x00]),
++    (0x4fb_0d52, [0x0f, 0x01, 0xfb], [0xf3, 0x90, 0x90]),
++];
++
++/// The context reset as it was.
++static RESET_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
++
++/// Whether [`reset`] does the work itself. Off, it passes every call to the title's own function, traps and
++/// all: for comparing the two while the title runs.
++pub static OURS: AtomicBool = AtomicBool::new(true);
++
++/// Resets done here, and resets passed to the title's own function.
++pub static RESETS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
++
++/// The line `clzero` zeroes.
++const LINE: usize = 64;
++
++/// What the function leaves in the context's field at 20h, and in RAX.
++const FIELD: u64 = 0xff_ffff_ffff;
++
++/// The context's bytes the function can write: to the end of its last store, rounded up.
++const SPAN: usize = 0xdb00;
++
++/// The resets in a row that must come out as the title's own before ours does the work, those that have so
++/// far, and those that did not; after [`GIVE_UP`] of the latter the title's own keeps it for the run.
++const TRIALS: u32 = 16;
++const GIVE_UP: u32 = 32;
++static AGREED: AtomicU32 = AtomicU32::new(0);
++static DIFFERED: AtomicU32 = AtomicU32::new(0);
++
++/// Zeroes the cache line that holds `from` and each one 64 bytes on while its address is below `to`: at least
++/// one, as the title's loop does (`clzero; add rax, 40h; cmp rax, limit; jb`).
++///
++/// # Safety
++/// The lines are writable memory of the title's.
++#[inline(always)]
++unsafe fn lines(from: usize, to: usize) {
++    let mut at = from;
++    loop {
++        // SAFETY: by contract.
++        unsafe { std::ptr::write_bytes((at & !(LINE - 1)) as *mut u8, 0, LINE) };
++        at += LINE;
++        if at >= to {
++            break;
++        }
++    }
++}
++
++/// The stores of the title's reset, in its order, on the context at `context`.
++///
++/// # Safety
++/// [`SPAN`] bytes at `context` are writable.
++unsafe fn zero(context: usize) {
++    // SAFETY: by contract.
++    unsafe {
++        lines(context + 0x40, context + 0x39c0);
++        lines(context + 0x39c0, context + 0x5540);
++        lines(context + 0x5540, context + 0x6200);
++        lines(context + 0x6200, context + 0x70c0);
++        lines(context + 0x70c0, context + 0x7440);
++        std::ptr::write_bytes((context + 0xda40) as *mut u8, 0, 32);
++        std::ptr::write_bytes((context + 0xdac0) as *mut u8, 0, 32);
++        ((context + 0x20) as *mut u64).write_unaligned(FIELD);
++    }
++}
++
++/// The title's own function, traps and all.
++fn original(context: usize) -> u64 {
++    RESETS[1].fetch_add(1, Ordering::Relaxed);
++    // SAFETY: the function as it was, with its one argument.
++    let original: extern "system" fn(usize) -> u64 =
++        unsafe { std::mem::transmute(RESET_ORIGINAL.load(Ordering::Acquire)) };
++    original(context)
++}
++
++/// One of a run's first resets: the title's own function does it, ours does the same to a copy of what the
++/// context held (at the same place in a cache line, which is what `clzero` goes by), and the two are compared.
++#[cold]
++#[inline(never)]
++fn trial(context: usize) -> u64 {
++    if DIFFERED.load(Ordering::Relaxed) >= GIVE_UP {
++        return original(context);
++    }
++    let mut copy = vec![0u8; SPAN + 2 * LINE];
++    let at = (copy.as_mut_ptr() as usize).next_multiple_of(LINE) + context % LINE;
++    // SAFETY: the title's own function writes the context up to `SPAN`; the copy has room for it from `at`.
++    unsafe { std::ptr::copy_nonoverlapping(context as *const u8, at as *mut u8, SPAN) };
++    let result = original(context);
++    // SAFETY: the copy, and the context as the title's function left it.
++    let (ours, theirs) = unsafe {
++        zero(at);
++        (std::slice::from_raw_parts(at as *const u8, SPAN), std::slice::from_raw_parts(context as *const u8, SPAN))
++    };
++    match ours.iter().zip(theirs).position(|(a, b)| a != b) {
++        None if result == FIELD => {
++            if AGREED.fetch_add(1, Ordering::Relaxed) + 1 == TRIALS {
++                tracing::info!(
++                    "console instructions: the context reset came out as the title's own {TRIALS} times in a row; it is done without clzero from here on"
++                );
++            }
++        }
++        differs => {
++            AGREED.store(0, Ordering::Relaxed);
++            let n = DIFFERED.fetch_add(1, Ordering::Relaxed) + 1;
++            if n <= 4 || n == GIVE_UP {
++                tracing::warn!(
++                    "console instructions: the context reset did not come out as the title's own ({n} so far; first byte that differs at {:#x?} of the context, result {result:#x}){}",
++                    differs,
++                    if n == GIVE_UP { "; the title's own function keeps it for this run" } else { "" }
++                );
++            }
++        }
++    }
++    result
++}
++
++/// In place of the title's context reset: the same stores in the same order, and its return value.
++extern "system" fn reset(context: usize) -> u64 {
++    // An address near the top of memory takes the function's own second path (it never is one).
++    if !OURS.load(Ordering::Relaxed) || context > usize::MAX - 0x1_0000 {
++        return original(context);
++    }
++    if AGREED.load(Ordering::Relaxed) < TRIALS {
++        return trial(context);
++    }
++    RESETS[0].fetch_add(1, Ordering::Relaxed);
++    // SAFETY: the title's context, which its own function writes at these places.
++    unsafe { zero(context) };
++    FIELD
++}
++
++/// Takes the traps out of the title mapped at `base`, if it is the build they were read from and
++/// `LARP_TRAP_FREE` asks for it. Call before the title runs.
++pub fn install(blake3_hex: &str, base: usize) {
++    if !std::env::var("LARP_TRAP_FREE").is_ok_and(|v| !matches!(v.trim(), "" | "0")) {
++        return;
++    }
++    if blake3_hex != BUILD {
++        println!("console instructions: another build than the one their places were read from; they trap as before");
++        return;
++    }
++    // SAFETY: this build's bytes, compared before the write; whole instructions that hold no branch and that
++    // no branch enters; no title code runs yet.
++    let detoured = match unsafe {
++        larp_loader::detour(base + RESET_RVA, &RESET_ENTRY, &[], reset as *const () as usize, &RESET_ORIGINAL)
++    } {
++        Ok(()) => true,
++        Err(e) => {
++            tracing::warn!("console instructions: the context reset at title+{RESET_RVA:#x} not detoured: {e}; its clzero trap as before");
++            false
++        }
++    };
++    let mut replaced = 0;
++    for (rva, old, new) in WAITS {
++        // SAFETY: as above; an instruction of three bytes for one or two of as many.
++        match unsafe { larp_loader::patch(base + rva, &old, &new) } {
++            Ok(()) => replaced += 1,
++            Err(e) => tracing::warn!("console instructions: the wait's instruction at title+{rva:#x} not replaced: {e}; it traps as before"),
++        }
++    }
++    println!(
++        "console instructions: context reset {}, {replaced} of {} wait instructions replaced",
++        if detoured { "done without clzero" } else { "left as it is" },
++        WAITS.len()
++    );
++}

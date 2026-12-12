@@ -47,6 +47,9 @@
 #   LARP_NETWORK            0                   1: allow outbound network (blocked: crash reports stay here)
 #   MASKFIX                 1                   0: no Rosetta store list (patch 0009) and no helper
 #   LARP_GAME_ICON          1                   0: the running game shows CrossOver's icon, not the game's logo
+#   LARP_GAME_MODE          0                   1: macOS's Game Mode forced on while the game runs; needs
+#                                               Xcode (its gamepolicyctl), as macOS does not see
+#                                               CrossOver's Wine as a game. Not tested yet
 #
 # Picture and pacing
 #   LARP_PRESENT_INTERVAL   1                   vsync; 0: present at once (choppy when composited)   patch 0014
@@ -66,11 +69,20 @@
 #   LARP_FEED_WATCHDOG      1                   the title's 30 s watchdog fed (slow first frames)    patch 0004
 #   LARP_FULL_BARRIER       dispatch            Metal 4 only: barrier after each compute pass        patch 0011
 #
+# Speed under Rosetta
+#   LARP_TRAP_FREE          0                   1: the game's console-only instructions replaced before it
+#                                               runs: no exception for each (about 1,500 a frame)    patch 0025
+#   LARP_WIDE_COPY          0                   1: larp's reads of game memory in 16-byte moves (Rosetta
+#                                               runs the one-instruction copy a byte at a time)      patch 0026
+#
 # Memory
 #   LARP_CARD_BUDGET_MB     30% of RAM          GPU-side memory larp keeps (7,372 MB on 24 GB; 14,745
 #                                               on 48; 19,660 on 64)                                 patch 0002
 #   LARP_ALIAS_SHARE        1                   alias-pool copies share memory as on the console
 #   LARP_RT_WHOLE           1                   ray-tracing structures in buffers of their own       patch 0003
+#   LARP_RT_COMPACT_ROOM    4096                bytes of room in each compacted size the game is given for
+#                                               a ray-tracing structure (D3DMetal's grows by 1,024
+#                                               after an update); 0: none                            patch 0027
 #
 # Shader translation: these are part of the shader cache's key. CHANGING ONE RECOMPILES EVERY SHADER on the
 # next launch (15+ minutes at the title screen); bump LARP_CACHE_VERSION when a patch changes translations.
@@ -233,6 +245,10 @@ export D3DM_MTL4="${D3DM_MTL4:-0}"
 # (macos/patches/0011). Set only with Metal 4.
 if [ "$D3DM_MTL4" = 1 ]; then export LARP_FULL_BARRIER="${LARP_FULL_BARRIER:-dispatch}"; fi
 export LARP_RT_WHOLE="${LARP_RT_WHOLE:-1}"
+# D3DMetal's compacted size of a structure is at times 1,024 bytes larger after an update than the one the
+# game made the compaction's place by: the copy was refused and the structure lost to ray tracing
+# (macos/patches/0027). The game is told a size with room.
+export LARP_RT_COMPACT_ROOM="${LARP_RT_COMPACT_ROOM:-4096}"
 export WINEDEBUG="${WINEDEBUG:--all}"
 
 # ---- Which larp, and the macOS patches' switches --------------------------------------------------
@@ -290,6 +306,14 @@ if [ "${LARP_STOCK:-0}" != 1 ] && [ -f "$here/macos/larp-mac.exe" ]; then
   # export LARP_SUBRENDER_WORKERS="${LARP_SUBRENDER_WORKERS:-5}"
   # LARP_CORES (fast|title) pins the title's threads to cores; macOS allows no such pinning, so either
   # value should run the same here. Left unset.
+  # Rosetta has none of the console processor's own instructions: each was an exception, about 1,500 a
+  # frame in the world, all through one thread of Rosetta's. They are replaced before the title runs
+  # (macos/patches/0025): 12.4 to 16.1 frames a second in one place on an M5. Off unless set: once a
+  # fanless M5 is warm the frames it adds cost every core its speed (macos/patches/README.txt).
+  export LARP_TRAP_FREE="${LARP_TRAP_FREE:-0}"
+  # The layer's copies of title memory (48 MB a frame) in 16-byte moves; Rosetta runs `rep movsb` a byte
+  # at a time (macos/patches/0026): 3 ms of a 65 ms frame on an M5. Off unless set, with 0025.
+  export LARP_WIDE_COPY="${LARP_WIDE_COPY:-0}"
   # D3DMetal takes longer over the world's first submissions than the title's 30-second watchdog
   # allows (the title then ends itself with a write to address 0): the layer keeps it fed.
   export LARP_FEED_WATCHDOG="${LARP_FEED_WATCHDOG:-1}"
@@ -420,9 +444,24 @@ set +e
 # LARP_NETWORK=1 allows the network.
 profile='(version 1)(allow default)(deny file-write* (subpath (param "GAME")))'
 [ "${LARP_NETWORK:-0}" = 1 ] || profile="$profile"'(deny network-outbound (remote ip "*:*"))'
+# Game Mode: macOS turns it on by itself only for an app that declares itself a game, which CrossOver's Wine
+# does not. Xcode's gamepolicyctl can force it; the policy is the whole system's, so it goes back to automatic
+# when the game ends (also on Ctrl+C). Off unless LARP_GAME_MODE=1; without Xcode nothing is done.
+game_mode_tool=""
+if [ "${LARP_GAME_MODE:-0}" = 1 ]; then game_mode_tool="$(xcrun -f gamepolicyctl 2>/dev/null || true)"; fi
+game_mode_back() { [ -n "$game_mode_tool" ] && "$game_mode_tool" game-mode set auto >/dev/null 2>&1; game_mode_tool=""; }
+if [ -n "$game_mode_tool" ]; then
+  if "$game_mode_tool" game-mode set on >/dev/null 2>&1; then
+    trap game_mode_back EXIT INT TERM
+    echo "game mode: forced on for this run (LARP_GAME_MODE=1)"
+  else
+    game_mode_tool=""
+  fi
+fi
 /usr/bin/sandbox-exec -D "GAME=$game_dir" -p "$profile" \
   "$wine" --bottle "$CX_BOTTLE" "${prefix[@]}" "$exe" "${args[@]}" > "$log" 2>&1
 rc=$?
+game_mode_back
 d3dm_guard after
 echo "exit $rc"
 exit $rc

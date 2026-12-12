@@ -1,0 +1,111 @@
+Local (macOS): room in the compacted sizes the title is given (ray tracing). Switch: LARP_RT_COMPACT_ROOM=<bytes>.
+
+The title asks for a structure's compacted size after its full build, makes the compaction's destination that
+size, updates the structure in the fills between, and then compacts. On D3DMetal 4.0b4 the update's own
+compacted size is at times 1,024 bytes over the full build's: about 1 compaction in 200 in the title's world
+(18 of 3,891 in 6.5 minutes, 1,024 each time). The layer sizes the copy from the newest update's size, finds
+it larger than the title's range and refuses it (placed); the structure ends, every update of it after that is
+a full build with no structure, refused as larger too, and its geometry is missing from ray tracing until the
+title frees and builds it again. Each run logged its first eight such refusals within a minute of the world.
+
+With the switch each compacted size the title is given has that many bytes added (rounded up to 256, at most
+1 MB, and to no more than the structure uncompacted), so the range the title makes takes the larger size. The
+copy itself is the host's size as before: nothing is written past a range. Measured with 4096: no refusal of a
+compaction in those 6.5 minutes (one refusal of another kind, a copy whose source had no compacted size yet).
+Unset or 0: sizes as the host gives them. A log line says the room when it is on.
+
+--- a/crates/larp-gpu/src/queue.rs	2026-12-12 10:41:40
++++ b/crates/larp-gpu/src/queue.rs	2026-12-12 11:04:16
+@@ -813,8 +813,14 @@
+     /// The CPU's performance counter.
+     SystemTimestamp,
+     /// The qword at this address of a mapped host buffer the list keeps,
+-    /// as the list's work left it (a host structure's compacted size).
++    /// as the list's work left it (a host structure's compacted size, which now goes as
++    /// [`Written::Roomy`]).
++    #[allow(dead_code)]
+     Mapped(usize),
++    /// [`Written::Mapped`] as a compacted size the title makes a compaction's destination
++    /// by: with the room `crate::rt::with_room` gives it, to no more than the second (the
++    /// structure's size uncompacted). Local (macOS).
++    Roomy(usize, u64),
+     /// The answer of a title query at this address (`crate::query`), as
+     /// the lists that counted it left it.
+     Answer(usize),
+@@ -859,6 +865,10 @@
+             Written::SystemTimestamp => system_timestamp(),
+             // SAFETY: a mapped buffer the list keeps until its reset.
+             Written::Mapped(from) => unsafe { std::ptr::read_volatile(from as *const u64) },
++            // SAFETY: as `Mapped`.
++            Written::Roomy(from, most) => {
++                crate::rt::with_room(unsafe { std::ptr::read_volatile(from as *const u64) }, most)
++            }
+             Written::Answer(from) => crate::query::landed(from),
+             Written::Own(_) | Written::Add(_) => return,
+         };
+--- a/crates/larp-gpu/src/rt.rs	2026-12-12 10:41:40
++++ b/crates/larp-gpu/src/rt.rs	2026-12-12 11:03:13
+@@ -908,8 +908,37 @@
+ /// The last answer of each post-build slot of the title's staging buffer (its
+ /// address): the layer buffer holding the compacted size and where in its mapping. The title
+ /// numbers the slots from 0 in every build call, so at most its per-call limit of them exist.
+-static SLOTS: Mutex<BTreeMap<u64, (Arc<PostBuild>, usize)>> = Mutex::new(BTreeMap::new());
++/// With each, the structure's size uncompacted ([`with_room`]).
++static SLOTS: Mutex<BTreeMap<u64, (Arc<PostBuild>, usize, u64)>> = Mutex::new(BTreeMap::new());
++
++/// Local (macOS): bytes of room added to each compacted size the title is given
++/// (`LARP_RT_COMPACT_ROOM`, up to 1 MB, rounded up to 256; unset or 0: none). On D3DMetal an
++/// update's compacted size is at times 1,024 bytes over its full build's, the size the title
++/// made the compaction's destination by: the copy is then refused as larger than its range
++/// ([`placed`]), the structure ends, and each update after it is a full build, refused the
++/// same way. With room the title's range takes the larger size; the copy's own size is the
++/// host's, as before.
++fn compact_room() -> u64 {
++    static ROOM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    *ROOM.get_or_init(|| {
++        let n = std::env::var("LARP_RT_COMPACT_ROOM").ok().and_then(|v| v.trim().parse::<u64>().ok());
++        let n = n.filter(|n| *n <= 1 << 20).unwrap_or(0).div_ceil(256) * 256;
++        if n != 0 {
++            tracing::info!(bytes = n, "host ray tracing: room in the compacted sizes the title is given");
++        }
++        n
++    })
++}
+ 
++/// The compacted size `n` as the title is given it: with [`compact_room`], to no more than
++/// `most` (the structure uncompacted; never less than `n`). 0 (not written) stays 0.
++pub(crate) fn with_room(n: u64, most: u64) -> u64 {
++    if n == 0 {
++        return n;
++    }
++    (n + compact_room()).min(most.max(n))
++}
++
+ /// The title copies `len` bytes from `from` to `to` on `l` (its `CopyBufferRegion`). True if
+ /// `from` is a post-build slot the host answered ([`give_sizes`]): the title's copy of a
+ /// compacted size into the entry's readback buffer, which its CPU reads through `Map`
+@@ -920,10 +949,10 @@
+     if len != 8 {
+         return false;
+     }
+-    let Some((post, at)) = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&(from as u64)).cloned() else {
++    let Some((post, at, most)) = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&(from as u64)).cloned() else {
+         return false;
+     };
+-    l.defer_write(to as *mut u8, crate::queue::Written::Mapped(at), 8);
++    l.defer_write(to as *mut u8, crate::queue::Written::Roomy(at, most), 8);
+     l.hold(Box::new(post));
+     C[C_POST_GIVEN].fetch_add(1, Ordering::Relaxed);
+     true
+@@ -3396,8 +3425,9 @@
+             // readback buffer ([`size_copied`]), which is what its CPU reads.
+             if crate::regions::owned(dest as usize, 8) {
+                 let from = post.data as usize + 8 * *slot as usize;
+-                l.defer_write(dest as *mut u8, crate::queue::Written::Mapped(from), 8);
+-                SLOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(dest, (post.clone(), from));
++                let most = job.info.ResultDataMaxSizeInBytes;
++                l.defer_write(dest as *mut u8, crate::queue::Written::Roomy(from, most), 8);
++                SLOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(dest, (post.clone(), from, most));
+                 continue;
+             }
+             let Some(copy) = crate::shadow::find(dest, 8).filter(|c| c.left(dest) >= 8 && !c.owned() && !c.uploaded())

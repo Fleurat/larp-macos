@@ -35,6 +35,11 @@ PATCH INDEX (one line each; the notes further down and the top of each file say 
         (the menu waits, not a black loading screen; hover still selects)
   0024  depth of field follows depth, no tile-shaped patches:          (always on)
         (unsigned targets cleared to +inf hold D3D12's value, not 0)
+  0025  the console processor's own instructions without exceptions:   LARP_TRAP_FREE (0)
+        (one function and four waits replaced before the game runs)
+  0026  larp's reads of game memory copied in 16-byte moves            LARP_WIDE_COPY (0)
+  0027  ray-tracing structures kept when an update grows them:         LARP_RT_COMPACT_ROOM (4096)
+        (room in the compacted sizes the game is given)
 
   Not patches, set in run.sh: D3DM_MTL4=0 (Metal 3; Metal 4 measured slower), D3DM_ENABLE_METALFX=1 (DLSS
   upscaling on MetalFX), LARP_ALIAS_SHARE=1, WINEMSYNC=1, ROSETTA_ADVERTISE_AVX=1. Shader-translation switches
@@ -176,6 +181,32 @@ depth, straight cuts along a row of tiles, sharp characters with blurred lower h
 blocks. Such clears now go through an unordered access clear of larp's, whose integers reach Metal unchanged;
 every other clear is as before. Found with the pass recorder (the target held 0 in every texel of 93 recorded
 frames); tested in play.
+
+0025 and 0026 are for speed under Rosetta. The game was built for the console's processor and uses three of its
+instructions that Rosetta does not have (clzero, monitorx, mwaitx); each raised an exception that larp answered,
+15 to 24 microseconds a time, every one through the single thread Rosetta gives a process for exceptions. In the
+world that was about 1,500 a frame, the last quarter of every frame on a 24 GB M5: more cores could not shorten
+it. 0025 replaces the one function that holds every clzero (the reset of a command context) and the four wait
+instructions before the game runs; the replacement is compared with the game's own function at each start and
+takes over only after 16 results that match byte for byte (the log says so). It names build 1.0.2.1 by its hash
+and leaves any other build as it is. Measured by turning the switch off and on in one run: 78 to 82 ms a frame
+without it, 60 to 64 ms with it (12.4 to 16.1 frames a second) in one place; 113 to 125 ms and 96 to 108 ms in
+a heavier one. 0026: larp copied game memory with one `rep movsb`, which Rosetta runs a byte at a time (2.4 to
+3.1 GB a second where 16-byte moves reach 24 to 100); 48 MB a frame go through it. Worth about 3 ms of a 65 ms
+frame, measured the same way. Both are off unless set. A few minutes into the world a fanless M5 lowers its fast
+cores' clock either way; with the two on the frame rate holds (13 frames a second against 10) and the clock is cut
+further (about 1.5 GHz against 2.3), heard as chopped sound and seen as textures loading late. Not measured on a
+Mac with a fan or more fast cores.
+
+0027: the game asks for a ray-tracing structure's compacted size after its build, makes the compaction's place
+that size, updates the structure and then compacts it. On D3DMetal 4.0b4 the size after an update is at times
+1,024 bytes larger (about 1 compaction in 200 in the world). larp then refused the copy as larger than its place
+and dropped the structure, and refused every later update of it the same way: that geometry was missing from ray
+tracing until the game built it again, and each run logged its first eight refusals within a minute of the
+world. The game is now told each compacted size with 4,096 bytes of room, never more than the structure
+uncompacted; the copy itself is unchanged. Measured: 3,891 compactions in 6.5 minutes, 18 of them grown, none
+refused (one refusal of another kind, a copy whose source had no compacted size yet). Not known whether D3DMetal
+4.0b3 did the same.
 
 UPDATING LARP (maintainers; not for players, the README tells them to leave larp/ alone)
 

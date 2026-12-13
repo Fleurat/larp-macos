@@ -453,7 +453,13 @@ final class Launcher: ObservableObject {
 
     func copyReport() {
         guard let paths else { return }
-        copy("larp-macos crash report\n\(versions)\nLast run: \(status["last_run"] ?? "?")\n\(status["last_crash"] ?? "")\n\n--- play.log, last lines\n\(Self.tail(paths.playLog, 80))")
+        let log = (try? String(contentsOf: paths.playLog, encoding: .utf8)) ?? ""
+        // The switches set in config/macos.ini (an upper-case key not commented out): what a report needs to know
+        // of this install besides the versions.
+        let switches = Ini.lines(paths.macosIni).compactMap { Ini.parse($0) }
+            .filter { $0.0.first?.isUppercase == true && !$0.1.isEmpty }.map { "\($0.0)=\($0.1)" }
+        copy(Report.make(log: log, header: "larp-macos crash report\n\(versions)\nLast run: \(status["last_run"] ?? "?")",
+                         switches: switches))
     }
 
     func copyDiagnostics() {
@@ -461,6 +467,81 @@ final class Launcher: ObservableObject {
         let settings = (Ini.lines(paths.macosIni) + Ini.lines(paths.optionsIni)).compactMap { Ini.parse($0) }
             .map { "\($0.0) = \($0.1)" }.joined(separator: "\n")
         copy("larp-macos diagnostics\n\(versions)\n\n--- settings (config/macos.ini, options.ini)\n\(settings)\n\n--- launcher\n\(Self.tail(paths.launcherLog, 20))\n\n--- play.log, last lines\n\(Self.tail(paths.playLog, 60))")
+    }
+}
+
+// MARK: - The crash report
+
+/// What Copy report puts together from play.log: what ended the run (a stall, a crash or a panic) and what explains
+/// it, small enough to paste into an issue. The settings larp read and the switches in use come first; a stall's
+/// dump of every thread is cut to the threads that were not waiting in a system call (the one that hangs is among
+/// them) and the game's main thread; then the lines just before it all.
+enum Report {
+    static func make(log: String, header: String, switches: [String]) -> String {
+        let ansi = try! NSRegularExpression(pattern: "\u{1b}\\[[0-9;]*m")
+        let lines = log.components(separatedBy: "\n").map { line -> String in
+            ansi.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "")
+        }
+        var out = [header, "Switches in config/macos.ini: " + (switches.isEmpty ? "none" : switches.joined(separator: " "))]
+
+        // What larp read at the start: the F10 settings in use (and any changed during the run), the speed patches.
+        let read = lines.filter {
+            $0.hasPrefix("settings ") || $0.hasPrefix("console instructions:") || $0.contains("copied in 16-byte moves")
+        }.map { line -> String in
+            // the settings file's place says nothing a report needs, and names the player's folders
+            guard line.hasPrefix("settings "), let r = line.range(of: "settings.ini: ") else { return line }
+            return "settings       settings.ini: " + line[r.upperBound...]
+        }
+        if !read.isEmpty { out += ["", "--- settings"] + read.prefix(24) }
+
+        // The first thing that ended the run normally: a stall line (with its waits), a crash (with its registers
+        // and frames), or a panic.
+        var end: Int? = nil
+        var what: [String] = []
+        for (i, line) in lines.enumerated() {
+            if line.contains("larp_gpu::stall: stall:") {
+                end = end ?? i
+                what.append(line)
+                var j = i + 1
+                while j < lines.count, lines[j].hasPrefix("  thread "), !lines[j].contains(" start ") { what.append(lines[j]); j += 1 }
+            } else if line.range(of: #"^larp: .* 0x[0-9a-f]{8} at "#, options: .regularExpression) != nil {
+                end = end ?? i
+                what.append(line)
+                var j = i + 1
+                while j < lines.count, j < i + 60, lines[j].hasPrefix("  ") { what.append(lines[j]); j += 1 }
+            } else if line.contains("panicked at") {
+                end = end ?? i
+                what += lines[i..<min(i + 4, lines.count)]
+            }
+        }
+        if !what.isEmpty { out += ["", "--- what ended it"] + what }
+
+        // A stall's dump: the threads not in a system call's wait, and title-main. The dump that follows what ended
+        // the run (a log can hold other dumps, asked for by a diagnosis), else the last one.
+        let dumps = lines.indices.filter { lines[$0].hasPrefix("larp: stacks of") }
+        if let start = end.flatMap({ e in dumps.first { $0 > e } }) ?? dumps.last {
+            var threads: [(header: String, frames: [String])] = []
+            for line in lines[(start + 1)...] {
+                if line.hasPrefix("  thread ") { threads.append((line, [])) }
+                else if line.hasPrefix("    #"), !threads.isEmpty { threads[threads.count - 1].frames.append(line) }
+                else if !line.hasPrefix("    ") { break }
+            }
+            let waiting = ["ntdll.dll+", "win32u.dll+", "kernelbase.dll+"]
+            let kept = threads.filter { t in
+                let first = t.frames.first?.split(separator: " ", omittingEmptySubsequences: true).dropFirst().first.map(String.init) ?? ""
+                return t.header.contains("\"title-main\"") || !waiting.contains { first.hasPrefix($0) }
+            }
+            out += ["", "--- \(lines[start]): the \(kept.count) not waiting in a system call, and title-main"]
+            for t in kept { out += [t.header] + t.frames }
+        }
+
+        // The lines before the end, past the frame-time reports' noise.
+        let before = lines[..<(end ?? lines.count)].filter { !$0.isEmpty && !$0.hasPrefix("[fsr4]") }
+        out += ["", "--- play.log before it"] + before.suffix(12)
+
+        var text = out.joined(separator: "\n")
+        if text.count > 60_000 { text = String(text.prefix(60_000)) + "\n(cut at 60,000 characters)" }
+        return text
     }
 }
 

@@ -52,9 +52,10 @@ From Terminal: `engine/macos/run.sh` plays (any setting of `config/macos.ini` ca
 `LARP_FRAME_RATE=30 engine/macos/run.sh`); `engine/macos/setup.sh` sets up, without questions with
 `--game <folder> [--console s|x] [--build] --yes`.
 
-From 1.4 or older: put 1.5 in a new folder and open its Play.app, then copy by hand, with the game closed, the
-old folder's `data/` to `user/data/` and `cache/` to `user/cache/` (keeps your saves and skips the long first
-compile). `game-dir.txt`, `console.txt` and `crossover-app.txt` are now lines of `config/macos.ini`.
+Updating: put the new version in a new folder, then copy by hand, with the game closed, the old folder's `user/`
+and `config/` into it (keeps your saves and settings and skips the long first compile). From 1.4 or older, copy its
+`data/` to `user/data/` and `cache/` to `user/cache/` instead; `game-dir.txt`, `console.txt` and
+`crossover-app.txt` are now lines of `config/macos.ini`.
 
 ## Layout
 

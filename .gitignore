@@ -1,12 +1,7 @@
-# Per Mac and per player: made by setup.sh and by the game
-/game-dir.txt
-/crossover-app.txt
-/console.txt
-/macos/build-larp.log
-/cache/
-/data/
-/logs/
-/macos/build/
-/macos/sites/
-/macos/local/
+# Per Mac and per player: made by setup and by the game
+/user/
+/engine/macos/build-larp.log
+/engine/macos/build/
+/engine/macos/sites/
+/engine/macos/local/
 .DS_Store

@@ -1,7 +1,7 @@
 #!/bin/zsh
-# Builds macos/shader-replace/: larp's replacement shaders (the source's shaders/replace) compiled for
+# Builds engine/macos/shader-replace/: larp's replacement shaders (the source's shaders/replace) compiled for
 # THIS host's view heap. As the earlier macOS port found: the package's compiled replacements
-# (bin/shader-replace) have the heap's limits baked in for a heap of 1,000,000 views (NVIDIA's cap):
+# (engine/bin/shader-replace) have the heap's limits baked in for a heap of 1,000,000 views (NVIDIA's cap):
 # the null slot 999,999, the heap view's slot 606,783 and the end of the title's slots 606,782. D3DMetal
 # takes the larger heap of 2,097,152 (the log: "host view heaps: hold 2097152 views"), where the layer
 # puts those at 2,097,151, 1,703,935 and 1,703,934, so the shipped replacements clamp to the wrong slots and read and write the wrong
@@ -10,7 +10,7 @@
 # with dxc as the layer's own build does (apps/larp/build.rs). The source folder is not changed.
 #
 #   build-replacements.sh [views]     views: the heap's size, default 2097152
-# dxc (Microsoft's, x64) is in macos/tools/dxc and runs in the bottle.
+# dxc (Microsoft's, x64) is in engine/macos/tools/dxc and runs in the bottle.
 set -eu
 here="${0:A:h:h}"
 src="${LARP_SRC:-${here:h}/larp}/shaders/replace"
@@ -46,7 +46,7 @@ done
 wait
 cp "$work"/*.views "$work"/*.interface "$out.new/" 2>/dev/null || true
 made=$(ls "$out.new"/*.dxil 2>/dev/null | wc -l | tr -d ' '); want=$(ls "$work"/*.hlsl | wc -l | tr -d ' ')
-[[ "$made" == "$want" ]] || { echo "only $made of $want compiled; macos/shader-replace is left as it was"; rm -rf "$out.new"; exit 1; }
+[[ "$made" == "$want" ]] || { echo "only $made of $want compiled; engine/macos/shader-replace is left as it was"; rm -rf "$out.new"; exit 1; }
 print -r -- "$views" > "$out.VIEWS.txt"   # beside the folder: larp refuses any other file in it
 rm -rf "$out"; mv "$out.new" "$out"
 echo "built $out: $made shaders for a view heap of $views"

@@ -1,12 +1,12 @@
 #!/bin/zsh
-# Builds macos/larp-mac.exe: the larp source (LARP_SRC, default the repo's larp/ folder) copied to a build
-# folder, with macos/patches/*.patch applied to the copy. The source folder is not changed.
+# Builds engine/macos/larp-mac.exe: the larp source (LARP_SRC, default engine/larp/) copied to a build
+# folder, with engine/macos/patches/*.patch applied to the copy. The source folder is not changed.
 # The build folder is the same on every Mac (LARP_BUILD_DIR, default /private/tmp/larp-macos-build) and the
 # paths of this user's home are remapped (--remap-path-prefix): the program names no user and no Mac's
 # folders (Rust keeps source paths for its panic messages, debug info and larp's own source-tree check).
 # Toolchain: the system's rustup (Homebrew) with the Rust version the source pins (its rust-toolchain.toml)
 # and its x86_64-pc-windows-gnullvm target; Homebrew's llvm, lld and mingw-w64; the linker wrapper in
-# macos/tools/gnullvm-cc.sh. LARP_TOOLS=<dir with rustup/ and cargo/> uses a toolchain of its own instead.
+# engine/macos/tools/gnullvm-cc.sh. LARP_TOOLS=<dir with rustup/ and cargo/> uses a toolchain of its own instead.
 set -eu
 here="${0:A:h:h}"
 src="${LARP_SRC:-${here:h}/larp}"
@@ -49,7 +49,7 @@ cmap="-ffile-prefix-map=$HOME=~ -ffile-prefix-map=$work=/larp-build"
 export CFLAGS_x86_64_pc_windows_gnullvm="${CFLAGS_x86_64_pc_windows_gnullvm:-} $cmap"
 export CXXFLAGS_x86_64_pc_windows_gnullvm="${CXXFLAGS_x86_64_pc_windows_gnullvm:-} $cmap"
 "${cargo[@]}" rustc --release --locked -p larp --target x86_64-pc-windows-gnullvm -- -C link-arg=/opt/homebrew/opt/mingw-w64/toolchain-x86_64/x86_64-w64-mingw32/lib/libpthread.a -C link-arg=-luuid
-# LARP_OUT: where the program goes (default macos/larp-mac.exe)
+# LARP_OUT: where the program goes (default engine/macos/larp-mac.exe)
 out="${LARP_OUT:-$here/larp-mac.exe}"
 cp "$CARGO_TARGET_DIR/x86_64-pc-windows-gnullvm/release/larp.exe" "$out"
 # the C++ runtime it links (Homebrew mingw-w64's), beside it

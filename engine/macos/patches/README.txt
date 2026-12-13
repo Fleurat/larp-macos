@@ -44,23 +44,34 @@ PATCH INDEX (one line each; the notes further down and the top of each file say 
   Not patches, set in run.sh: D3DM_MTL4=0 (Metal 3; Metal 4 measured slower), D3DM_ENABLE_METALFX=1 (DLSS
   upscaling on MetalFX), LARP_ALIAS_SHARE=1, WINEMSYNC=1, ROSETTA_ADVERTISE_AVX=1. Shader-translation switches
   (0006-0008) are part of the shader cache key: changing one recompiles every shader on the next launch
-  (~15+ minutes); other switches and plain rebuilds keep the caches.
+  (~15+ minutes); other switches and plain rebuilds keep the caches. Every switch can be set in
+  config/macos.ini (each is listed there, commented out with its default) or in the environment for one
+  launch, which wins.
 
-THE REST OF macos/
-  run.sh            the launcher: bottle, switches, sandbox (game folder read-only, no network), logs, caches
-  larp-mac.exe      larp built with these patches (build/src is the patched source, build/target its build)
+THE REST OF engine/macos/
+  run.sh            the launcher script (Play.app runs it): config/macos.ini, bottle, switches, sandbox (game
+                    folder read-only, no network), user/logs, user/cache
+  setup.sh          what Play.app's Set up runs: checks, config/macos.ini, the bottle, the programs
+  launcher/         Play.app's source (Swift) and build.sh, which builds it with Apple's Command Line Tools
+                    alone (maintainers: the repository ships Play.app built; a downloaded, quarantined copy
+                    opened where it was unzipped finds its real folder and takes the quarantine flag off it);
+                    its icon, AppIcon.icns, is original artwork drawn by make-icon.swift
+  src/status.sh     what Play.app shows: every check of setup.sh and run.sh, as key=value lines
+  larp-mac.exe      larp built with these patches
   shader-replace/   replacement shaders for D3DMetal's 2,097,152-view heap (ray tracing; VIEWS.txt says the size)
-  sites/            per-executable list of the stores 0009 replaces (made once by src/find-sites.py)
+  sites/            per-executable list of the stores 0009 replaces (made once by src/find-sites.py; per Mac)
+  local/            the program with the game's icon (made at launch by src/set-icon.py; per Mac)
   maskfix*.exe/.dll the launch helper; now only rebinds d3dcompiler_47.dll (preload/)
   src/              build scripts (build-larp.sh applies these patches) and the helper's sources
   tools/dxc         shader compiler for the replacement shaders
   tools/gnullvm-cc.sh  linker wrapper for the Windows build (Homebrew clang + lld + mingw-w64)
 
-  Rebuilding: ./setup.sh --build (in the repo's top folder) copies larp/ to macos/build/src, applies these
-  patches, builds larp-mac.exe with the system's rustup (the Rust version larp/rust-toolchain.toml pins, plus
-  its x86_64-pc-windows-gnullvm target) and Homebrew's llvm, lld and mingw-w64, then maskfix and the
-  replacement shaders. larp/ itself is never changed.
-  After replacing larp/ with a newer larp: a patch that no longer applies stops the build (0006 is the
+  Rebuilding: engine/macos/setup.sh --build copies engine/larp/ to /private/tmp/larp-macos-build/src (the same
+  folder on every Mac, so the program names none of yours), applies these patches, builds larp-mac.exe with the
+  system's rustup (the Rust version engine/larp/rust-toolchain.toml pins, plus its x86_64-pc-windows-gnullvm
+  target) and Homebrew's llvm, lld and mingw-w64, then maskfix and the replacement shaders (in build/).
+  engine/larp/ itself is never changed.
+  After replacing engine/larp/ with a newer larp: a patch that no longer applies stops the build (0006 is the
   likeliest to need porting); if the shader translator changed, bump LARP_CACHE_VERSION in run.sh (one full
   recompile on the next launch).
 
@@ -137,7 +148,8 @@ sessions that lost input; they stay as safeguards.)
 0019 replaces 0016 and 0017 (both removed): the swap chain takes the window's shape around the 16:9 picture
 (3840x2496 for a 3840x2160 picture in a 2560x1664 window) and the picture is drawn into it centred, 1:1, the rest
 black; D3DMetal then scales evenly. Works for Alt+Enter and macOS's green-button full screen alike, and the
-window keeps covering the screen, so macOS can keep presenting directly (0017's smaller window could not).
+window keeps covering the screen, so macOS can keep presenting directly (0017's smaller window could not). The
+shape is measured at every present, so a window resized by hand keeps the bars too (checked by hand).
 
 0020 is for outputs that run at another rate than 48 kHz, most Bluetooth headphones (44.1 kHz). Wine's spatial
 stream goes by such a device's period: it signals the game before a block fits (AUDCLNT_E_BUFFER_TOO_LARGE), the
@@ -208,18 +220,18 @@ uncompacted; the copy itself is unchanged. Measured: 3,891 compactions in 6.5 mi
 refused (one refusal of another kind, a copy whose source had no compacted size yet). Not known whether D3DMetal
 4.0b3 did the same.
 
-UPDATING LARP (maintainers; not for players, the README tells them to leave larp/ alone)
+UPDATING LARP (maintainers; not for players, the README tells them to leave engine/larp/ alone)
 
-  1. Replace larp/ with the new larp source.
-  2. ./setup.sh --build. If a patch no longer applies, the build stops and names it: port that patch to the
-     new source, then build again.
-  3. If the shader translator changed, change LARP_CACHE_VERSION in macos/run.sh (the next launch then
+  1. Replace engine/larp/ with the new larp source.
+  2. engine/macos/setup.sh --build. If a patch no longer applies, the build stops and names it: port that
+     patch to the new source, then build again.
+  3. If the shader translator changed, change LARP_CACHE_VERSION in engine/macos/run.sh (the next launch then
      recompiles every shader). If larp's replacement shaders changed, --build rebuilds them too.
   4. Test before trusting it: a load into the world, a few F10 changes, a few minutes of play.
   5. Update the README's "larp" section (the release it now is).
 
   Pinned now (2026-12-09): larp's release package built from upstream commit 67a25de with no uncommitted changes
-  (per its BUILD.txt); its src.zip as larp/ byte for byte; bin/, options.ini and bindings.ini from its larp.zip,
-  without larp.exe and the Windows launch and setup scripts (.cmd, .ps1). Ported from the v2026.12.05 package
-  (commit 57b0877 with 177 uncommitted changes): every patch applied unchanged but 0013 (retired); 0021 added for
-  larp's new mouse cursor.
+  (per its BUILD.txt); its src.zip as engine/larp/ byte for byte; engine/bin/, and options.ini and bindings.ini
+  as config/'s, from its larp.zip, without larp.exe and the Windows launch and setup scripts (.cmd, .ps1).
+  Ported from the v2026.12.05 package (commit 57b0877 with 177 uncommitted changes): every patch applied
+  unchanged but 0013 (retired); 0021 added for larp's new mouse cursor.

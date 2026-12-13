@@ -42,7 +42,7 @@ larp_require() {
 LARP_TESTED_CROSSOVER="27.0.0.41428"
 LARP_TESTED_D3DMETAL="4.0b4"
 LARP_MIN_D3DMETAL=4
-LARP_MIN_CROSSOVER="27.0.0.41303"   # CrossOver Preview's build: the oldest one this was tested with
+LARP_MIN_CROSSOVER="27.0.0.41428"   # CrossOver Preview's build: the tested one, the latest when this was made
 
 # Whether dotted version $1 is at least $2 (each part compared as a number; missing parts are 0).
 larp_version_at_least() {

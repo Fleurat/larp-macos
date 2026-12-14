@@ -46,7 +46,8 @@ it: your saves, settings and compiled shaders come along. From 1.4 or older, cop
 `cache/` to `user/cache/` instead; `game-dir.txt`, `console.txt` and `crossover-app.txt` are now lines of
 `config/macos.ini`.
 
-## Layout
+<details>
+<summary><h2>Layout</h2></summary>
 
 ```
 Play.app        the launcher: setup the first time, then play
@@ -73,7 +74,10 @@ engine/         nothing to edit
 docs/           README images and their generator
 ```
 
-## Translation path
+</details>
+
+<details>
+<summary><h2>Translation path</h2></summary>
 
 ```
 Xbox Series title            x86-64 code, Xbox system APIs, console GPU commands and shaders
@@ -90,6 +94,8 @@ Rosetta 2                    runs all the x86-64 code (game, larp, Wine) on Appl
    │
 macOS · Metal · Apple GPU
 ```
+
+</details>
 
 <details>
 <summary><h2>larp</h2></summary>

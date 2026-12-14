@@ -76,6 +76,8 @@ docs/           README images and their generator
 
 </details>
 
+---
+
 <details>
 <summary><h2>Translation path</h2></summary>
 
@@ -97,6 +99,8 @@ macOS · Metal · Apple GPU
 
 </details>
 
+---
+
 <details>
 <summary><h2>larp</h2></summary>
 
@@ -111,6 +115,8 @@ and `engine/bin/fsr` keep the earlier release's copies, the same versions it pin
 
 </details>
 
+---
+
 <details>
 <summary><h2>Licenses and credits</h2></summary>
 
@@ -121,3 +127,5 @@ runtime) from larp's release packages; `engine/macos/tools/dxc` is Microsoft's D
 `engine/macos/preload/d3dcompiler_47.dll` Microsoft's HLSL compiler. The game is not included.
 
 </details>
+
+---

@@ -30,7 +30,7 @@ larp, the macOS compatibility patches and the supported game build were tested t
 
 ## Quick start
 
-> [!CAUTION]
+> [!WARNING]
 > Settings under the **Untested** tab in the F10 debug menu can cause graphics issues. I recommend not changing them from what the console uses.
 
 1. Double-click **`Play.app`**. If macOS says it cannot verify it (a downloaded copy is not notarized): System

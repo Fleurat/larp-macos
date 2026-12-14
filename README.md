@@ -7,9 +7,6 @@ Runs an Xbox Series title on an Apple Silicon Mac: the official larp compatibili
 
 larp, the macOS compatibility patches and the supported game build were tested together and are updated together in this repository. Don't drop a newer larp into `engine/larp/`: the patches will no longer apply correctly.
 
-> [!CAUTION]
-> Don't change settings in the F10 debug menu unless you know what you are doing.
-
 > **Performance will be further improved as CNF upstream updates are available.**
 
 ## Requirements
@@ -32,6 +29,9 @@ larp, the macOS compatibility patches and the supported game build were tested t
 `LARP_SKIP_CHECKS=1` (in `config/macos.ini`, or in Terminal for one launch) skips the requirement checks and continues with unmet requirements, untested.
 
 ## Quick start
+
+> [!CAUTION]
+> Settings under the **Untested** tab in the F10 debug menu can cause graphics issues. I recommend not changing them from what the console uses.
 
 1. Double-click **`Play.app`**. If macOS says it cannot verify it (a downloaded copy is not notarized): System
    Settings › Privacy & Security › Open Anyway, once.

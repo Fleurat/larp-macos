@@ -40,6 +40,8 @@ PATCH INDEX (one line each; the notes further down and the top of each file say 
   0026  larp's reads of game memory copied in 16-byte moves            LARP_WIDE_COPY (0)
   0027  ray-tracing structures kept when an update grows them:         LARP_RT_COMPACT_ROOM (4096)
         (room in the compacted sizes the game is given)
+  0028  no freeze from a handle missing from the game's table:         LARP_HANDLE_FIX (1)
+        (skipped for one frame instead of searched for forever)
 
   Not patches, set in run.sh: D3DM_MTL4=0 (Metal 3; Metal 4 measured slower), D3DM_ENABLE_METALFX=1 (DLSS
   upscaling on MetalFX), LARP_ALIAS_SHARE=1, WINEMSYNC=1, ROSETTA_ADVERTISE_AVX=1. Shader-translation switches
@@ -219,6 +221,18 @@ world. The game is now told each compacted size with 4,096 bytes of room, never 
 uncompacted; the copy itself is unchanged. Measured: 3,891 compactions in 6.5 minutes, 18 of them grown, none
 refused (one refusal of another kind, a copy whose source had no compacted size yet). Not known whether D3DMetal
 4.0b3 did the same.
+
+0028: a view's finish job looks each of its instances up in a table of handles with a search that has no way out: a
+handle that is not there is searched for forever, and the game stops making frames for good. Every report of this
+freeze shows that thread, and a second one waiting to empty the table. The game empties the table each frame behind
+a counter of the finish jobs under way; its emptier reads the counter without claiming it and empties at once when
+it is 0, and after waiting it stores 0, so finish jobs counted in at those moments run against an emptied table,
+and an erased count leaves the next emptier waiting forever. Seen most on Macs with more cores, which run more of
+the game's jobs at once. Each handle is now looked for first, and one that is not in the table is skipped for that
+view and frame (logged) instead of searched for forever; the emptier claims and releases the counter with locked
+adds and empties only when no finish job is counted; an emptying and a view's searches never overlap. Measured with
+the emptier's window held open 2 ms each time: about 6,000 emptyings and 12,000 views, nothing counted in, no
+handle skipped. The freeze itself was not reproduced on the Mac it was tested on.
 
 UPDATING LARP (maintainers; not for players, the README tells them to leave engine/larp/ alone)
 

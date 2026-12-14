@@ -1,0 +1,565 @@
+Local (macOS): the freeze where the game stops making frames for good: one of its threads searches its table of
+instance handles forever. Switch: LARP_HANDLE_FIX=0 (the game's own guard instead of the fixed one).
+
+A view's finish job looks each CPU-path instance's handle up in a table (title 0x876FC48) with a search that has no
+way out: a handle that is not there is searched for forever (the stuck thread of every report of this freeze, at
+title+0x50EB823). A frame task empties the table (title 0x55BFA00) behind a counter (title 0x8D7A9B0) that the
+finish-job scheduler adds to and each finish job takes itself off. The game's emptier reads the counter without
+claiming it and empties at once when it is 0, and after waiting it stores 0: finish jobs counted in at those
+moments run against an emptied table, and an erased count leaves the next emptier waiting forever (the second
+thread of every report, at title+0x55BFC39). Seen most on Macs with more cores, which run more of the game's jobs
+at once.
+
+Each handle is now looked for first: one that is not in the table is skipped for that view and frame (logged)
+instead of searched for forever. The emptier is larp's: it claims and releases the counter with locked adds and
+empties only when no finish job is counted. An emptying and a view's searches never overlap. Anything out of the
+ordinary is counted and logged at most once a minute ("handle table: ...").
+---
+diff --git a/apps/larp/src/handle_table.rs b/apps/larp/src/handle_table.rs
+new file mode 100644
+index 0000000..1aac38a
+--- /dev/null
++++ b/apps/larp/src/handle_table.rs
+@@ -0,0 +1,502 @@
++//! larp-macos patch 0028: the title's table of instance handles, the frame
++//! task that empties it, and the guard between the two (the freeze where the
++//! title stops making frames for good, seen most on Macs with more cores).
++//!
++//! A view's finish job (`frameheap_view_finish_fill_items`) turns each of its
++//! CPU-path instances into a handle (the instance's index in its pool, the
++//! pool, the slot's generation) and looks it up in a table (title
++//! `0x876FC48`) with a probe that has no way out: a handle that is not there
++//! is searched for forever, and the title stops making frames. A frame task
++//! empties the table (title `0x55BFA00`) behind a guard word (title
++//! `0x8D7A9B0`): the scheduler adds the finish jobs it starts, each takes
++//! itself off when done, and the emptier claims bit 31 and waits for the
++//! count to drain. The title's emptier reads the word plainly and empties at
++//! once when it is 0, so finish jobs counted in after that read run against
++//! an emptied table; and after its wait it stores 0, erasing finish jobs
++//! counted in after the last one woke it (the next emptier then waits for a
++//! count that never drains).
++//!
++//! Here the lookup is told first whether the handle is there: one that is
++//! not (looked at again for a while, for an add on another thread) is
++//! skipped for that view and frame, said and counted, instead of searched
++//! for forever. The emptier is larp's: it claims and releases the word with
++//! locked adds and empties only when no finish job is counted
++//! (`LARP_HANDLE_FIX=0`: the title's own sequence, for comparison). An
++//! emptying and a view's searches never overlap. What was out of the
++//! ordinary, if anything, is counted and said at most once a minute.
++
++use std::sync::Mutex;
++use std::sync::OnceLock;
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
++use std::time::{Duration, Instant};
++
++/// The build the addresses are for (its blake3).
++const IMAGE: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
++
++/// The emptier: `sub rsp, 28h; mov eax, [rip+..]` (the guard word).
++const EMPTY_AT: usize = 0x55B_FA00;
++const EMPTY_ENTRY: &[u8] = &[0x48, 0x83, 0xEC, 0x28, 0x8B, 0x05, 0xA6, 0xAF, 0x7B, 0x03];
++const EMPTY_RIP: &[usize] = &[6];
++/// The lookup: `push r15; push r14; push r13`.
++const LOOKUP_AT: usize = 0x50E_B750;
++const LOOKUP_ENTRY: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55];
++
++/// The table: its groups (u32, a power of two), its count (u32) and the
++/// groups' address. A group is 16 control bytes (0x80 empty, else the low 7
++/// bits of the handle's hash) and 16 slots of 8 bytes, the handle in a
++/// slot's low 4. Nothing takes one handle out: only the emptier does, all.
++const GROUPS: usize = 0x876_FC48;
++const COUNT: usize = 0x876_FC4C;
++const SLOTS: usize = 0x876_FC50;
++const GROUP_SIZE: usize = 144;
++const EMPTY_SLOT: u8 = 0x80;
++/// The pools: addresses indexed by an instance's byte at 0x30; a pool's
++/// first element at 0, its element size (u32) at 8, the address of its
++/// slots' generations (u32 each) at 0x28.
++const POOLS: usize = 0xABB_E7C0;
++/// The handle looked up for no instance.
++const NO_INSTANCE: u32 = 0x1_FFFF;
++/// The guard word: finish jobs counted in (bits 0-30) and an emptier's claim
++/// (bit 31); the event the last finish job sets for a claimant; the title's
++/// `WaitForSingleObject(event, INFINITE)`.
++const GUARD: usize = 0x8D7_A9B0;
++const GUARD_EVENT: usize = 0x8D7_A9B8;
++const TITLE_WAIT: usize = 0x17_84D0;
++const CLAIM: u32 = 0x8000_0000;
++const COUNTED: u32 = 0x7FFF_FFFF;
++/// A count this high went below zero.
++const BELOW_ZERO: u32 = 0x4000_0000;
++
++static BASE: AtomicUsize = AtomicUsize::new(0);
++static FIX: AtomicBool = AtomicBool::new(true);
++static ORIGINAL_EMPTY: AtomicUsize = AtomicUsize::new(0);
++static ORIGINAL_LOOKUP: AtomicUsize = AtomicUsize::new(0);
++static START: OnceLock<Instant> = OnceLock::new();
++static LAST_EMPTY_END_US: AtomicU64 = AtomicU64::new(0);
++static LAST_REPORT_US: AtomicU64 = AtomicU64::new(0);
++
++/// An emptying and the views' searches exclude each other.
++static EMPTYING: AtomicBool = AtomicBool::new(false);
++static SEARCHING: AtomicU32 = AtomicU32::new(0);
++/// One emptier at a time.
++static EMPTIER: Mutex<()> = Mutex::new(());
++
++#[derive(Clone, Copy)]
++enum Count {
++    /// Emptyings.
++    Empties,
++    /// ... that found finish jobs counted and waited for them.
++    Waited,
++    /// ... that found none counted.
++    NoneCounted,
++    /// Finish jobs counted in between an emptier's look at the word and its
++    /// emptying (fixed: drained before it empties).
++    CountedIn,
++    /// Finish jobs counted in after the last one woke the emptier, which its
++    /// store of 0 erases (the title's sequence).
++    Erased,
++    /// The word read below zero, or with a claim on it already, or a drain
++    /// given up after 10 s.
++    Wrong,
++    /// Views' finish jobs.
++    Views,
++    /// ... held back while an emptying ran.
++    ViewsHeld,
++    /// Emptyings that waited for views' searches to end.
++    EmptiesHeld,
++    /// Handles not in the table: skipped instead of searched for forever.
++    Missing,
++    /// Handles not there at the first look but there at a later one.
++    Late,
++}
++const COUNTS: usize = 11;
++/// The counts said in a report: anything but the ordinary ones.
++const NOTABLE: [Count; 7] =
++    [Count::CountedIn, Count::Erased, Count::Wrong, Count::ViewsHeld, Count::EmptiesHeld, Count::Missing, Count::Late];
++static TALLY: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
++static SAID: [AtomicU32; COUNTS] = [const { AtomicU32::new(0) }; COUNTS];
++
++fn add(c: Count, n: u64) {
++    TALLY[c as usize].fetch_add(n, Ordering::Relaxed);
++}
++
++/// Whether to say this one: the first 20 of each kind.
++fn first(c: Count) -> bool {
++    SAID[c as usize].fetch_add(1, Ordering::Relaxed) < 20
++}
++
++fn now_us() -> u64 {
++    START.get().map_or(0, |s| s.elapsed().as_micros() as u64)
++}
++
++/// Places the two hooks for this build.
++pub fn install(blake3_hex: &str, base: usize) {
++    if blake3_hex != IMAGE {
++        tracing::info!("handle table (patch 0028): another build; not placed");
++        return;
++    }
++    let fix = !std::env::var("LARP_HANDLE_FIX").is_ok_and(|v| v.trim() == "0");
++    FIX.store(fix, Ordering::Relaxed);
++    let _ = START.set(Instant::now());
++    BASE.store(base, Ordering::Release);
++    // SAFETY: this exact image (its hash), mapped at `base`, and no title code
++    // runs yet; each hook has its function's signature.
++    let placed = unsafe {
++        larp_loader::detour(base + EMPTY_AT, EMPTY_ENTRY, EMPTY_RIP, emptied as *const () as usize, &ORIGINAL_EMPTY)
++    }
++    .and_then(|()| {
++        // SAFETY: as above.
++        unsafe {
++            larp_loader::detour(base + LOOKUP_AT, LOOKUP_ENTRY, &[], looked_up as *const () as usize, &ORIGINAL_LOOKUP)
++        }
++    });
++    match placed {
++        Ok(()) => tracing::info!(
++            fix,
++            "handle table (patch 0028): the emptier and the lookup hooked; a handle not in the table is skipped for \
++             its view and frame (said, counted)"
++        ),
++        Err(e) => tracing::warn!("handle table (patch 0028): not all placed: {e}"),
++    }
++}
++
++/// A view's finish job, `f`, with no emptying under way while it runs.
++pub fn searching<R>(f: impl FnOnce() -> R) -> R {
++    let mut held = false;
++    loop {
++        while EMPTYING.load(Ordering::SeqCst) {
++            held = true;
++            std::thread::yield_now();
++        }
++        SEARCHING.fetch_add(1, Ordering::SeqCst);
++        if !EMPTYING.load(Ordering::SeqCst) {
++            break;
++        }
++        SEARCHING.fetch_sub(1, Ordering::SeqCst);
++    }
++    add(Count::Views, 1);
++    if held {
++        add(Count::ViewsHeld, 1);
++    }
++    let result = f();
++    SEARCHING.fetch_sub(1, Ordering::SeqCst);
++    result
++}
++
++/// Holds views' searches off: whether any was under way (waited for).
++fn exclude() -> bool {
++    EMPTYING.store(true, Ordering::SeqCst);
++    let mut held = false;
++    while SEARCHING.load(Ordering::SeqCst) != 0 {
++        held = true;
++        std::thread::yield_now();
++    }
++    held
++}
++
++fn include() {
++    EMPTYING.store(false, Ordering::SeqCst);
++}
++
++/// The handle the title looks up for `instance`, as it makes it; `None`
++/// where the title's own arithmetic would fault (it is left to it).
++fn handle_of(base: usize, instance: usize) -> Option<u32> {
++    if instance == 0 {
++        return Some(NO_INSTANCE);
++    }
++    // SAFETY: what the title reads for the same instance, in the same order.
++    unsafe {
++        let pool_byte = std::ptr::read_volatile((instance + 0x30) as *const u8);
++        let pool = std::ptr::read_volatile((base + POOLS + 8 * pool_byte as usize) as *const usize);
++        if pool == 0 {
++            return None;
++        }
++        let start = std::ptr::read_volatile(pool as *const usize);
++        let size = std::ptr::read_volatile((pool + 8) as *const u32) as usize;
++        if size == 0 {
++            return None;
++        }
++        let index = ((instance.wrapping_sub(start) / size) as u32) & 0x1_FFFF;
++        let generations = std::ptr::read_volatile((pool + 0x28) as *const usize);
++        let generation = std::ptr::read_volatile((generations + 4 * index as usize) as *const u32);
++        Some(((u32::from(pool_byte) & 0x1F) << 17) | index | ((generation << 5) & 0xFFC0_0000))
++    }
++}
++
++/// Whether `handle` is in the table: its probe as the title's, ended where a
++/// group has an empty slot (an add puts a handle in the first group of its
++/// probe with one, and nothing takes one handle out) or after every group.
++fn present(base: usize, handle: u32) -> bool {
++    let mut h = handle;
++    h ^= h >> 16;
++    h = h.wrapping_mul(0x85EB_CA6B);
++    h ^= h >> 13;
++    h = h.wrapping_mul(0xC2B2_AE35);
++    h ^= h >> 16;
++    let tag = (h & 0x7F) as u8;
++    // SAFETY: the table as the title's lookup reads it.
++    unsafe {
++        let groups = std::ptr::read_volatile((base + GROUPS) as *const u32);
++        let slots = std::ptr::read_volatile((base + SLOTS) as *const usize);
++        if groups == 0 || slots == 0 {
++            return false;
++        }
++        let mask = groups - 1;
++        let mut g = h >> 7;
++        for _ in 0..groups {
++            let group = slots + GROUP_SIZE * (g & mask) as usize;
++            let mut empty = false;
++            for i in 0..16 {
++                let c = std::ptr::read_volatile((group + i) as *const u8);
++                if c == tag && std::ptr::read_volatile((group + 16 + 8 * i) as *const u32) == handle {
++                    return true;
++                }
++                empty |= c == EMPTY_SLOT;
++            }
++            if empty {
++                return false;
++            }
++            g = g.wrapping_add(1);
++        }
++    }
++    false
++}
++
++/// In place of the lookup `(key, instance, item, a, b, flags, c)` (its
++/// result unused): the title's function when the instance's handle is in
++/// the table, else nothing for this view and frame.
++extern "system" fn looked_up(key: u64, instance: usize, item: usize, a: u64, b: u64, flags: u64, c: u64) -> u64 {
++    // SAFETY: the function as it was, of this signature.
++    let original: extern "system" fn(u64, usize, usize, u64, u64, u64, u64) -> u64 =
++        unsafe { std::mem::transmute::<usize, _>(ORIGINAL_LOOKUP.load(Ordering::Acquire)) };
++    let base = BASE.load(Ordering::Relaxed);
++    let Some(handle) = handle_of(base, instance) else {
++        return original(key, instance, item, a, b, flags, c);
++    };
++    if present(base, handle) {
++        return original(key, instance, item, a, b, flags, c);
++    }
++    // An add on another thread may be under way: look again for a while.
++    let since = Instant::now();
++    while since.elapsed() < Duration::from_micros(200) {
++        std::thread::yield_now();
++        if present(base, handle) {
++            add(Count::Late, 1);
++            return original(key, instance, item, a, b, flags, c);
++        }
++    }
++    add(Count::Missing, 1);
++    if first(Count::Missing) {
++        // SAFETY: the table's count and the guard word, read as the title does.
++        let (count, groups, guard) = unsafe {
++            (
++                std::ptr::read_volatile((base + COUNT) as *const u32),
++                std::ptr::read_volatile((base + GROUPS) as *const u32),
++                std::ptr::read_volatile((base + GUARD) as *const u32),
++            )
++        };
++        let since_emptying = now_us().saturating_sub(LAST_EMPTY_END_US.load(Ordering::Relaxed));
++        tracing::warn!(
++            handle = format_args!("{handle:#010x}"),
++            pool = (handle >> 17) & 0x1F,
++            index = handle & 0x1_FFFF,
++            generation = handle >> 22,
++            no_instance = instance == 0,
++            count,
++            groups,
++            guard = format_args!("{guard:#010x}"),
++            ms_since_emptying = format_args!("{:.1}", since_emptying as f64 / 1000.0),
++            fix = FIX.load(Ordering::Relaxed),
++            "handle table: a view looks up a handle that is not in the table; the instance is skipped for this view \
++             and frame (the title would search forever) (the first 20 said; counted)"
++        );
++    }
++    0
++}
++
++/// Waits until no finish job is counted: yields for the first millisecond,
++/// then looks every 50 µs; gives up after 10 s.
++fn drain(guard: &AtomicU32) {
++    let since = Instant::now();
++    while guard.load(Ordering::SeqCst) & COUNTED != 0 {
++        let waited = since.elapsed();
++        if waited > Duration::from_secs(10) {
++            add(Count::Wrong, 1);
++            if first(Count::Wrong) {
++                tracing::warn!(
++                    guard = format_args!("{:#010x}", guard.load(Ordering::SeqCst)),
++                    "handle table: finish jobs still counted after 10 s; emptying anyway (the first 20 said; counted)"
++                );
++            }
++            return;
++        }
++        if waited < Duration::from_millis(1) {
++            std::thread::yield_now();
++        } else {
++            std::thread::sleep(Duration::from_micros(50));
++        }
++    }
++}
++
++/// A word read wrong: below zero, or claimed already.
++fn check(word: u32, when: &str) {
++    if word & CLAIM != 0 || word & COUNTED >= BELOW_ZERO {
++        add(Count::Wrong, 1);
++        if first(Count::Wrong) {
++            tracing::warn!(
++                guard = format_args!("{word:#010x}"),
++                when,
++                "handle table: the guard word reads below zero or claimed already (the first 20 said; counted)"
++            );
++        }
++    }
++}
++
++/// The emptying itself, as the title's: every control byte made empty, the
++/// count 0.
++fn clear(base: usize) {
++    // SAFETY: the title's table, walked as its emptier walks it.
++    unsafe {
++        let groups = std::ptr::read_volatile((base + GROUPS) as *const u32) as usize;
++        if groups != 0 {
++            let slots = std::ptr::read_volatile((base + SLOTS) as *const usize);
++            for group in 0..groups {
++                for i in 0..16 {
++                    let c = (slots + GROUP_SIZE * group + i) as *mut u8;
++                    if std::ptr::read_volatile(c) != EMPTY_SLOT {
++                        std::ptr::write_volatile(c, EMPTY_SLOT);
++                    }
++                }
++            }
++        }
++        std::ptr::write_volatile((base + COUNT) as *mut u32, 0);
++    }
++}
++
++/// In place of the title's emptier (no arguments; its result unused).
++extern "system" fn emptied() -> u64 {
++    let base = BASE.load(Ordering::Relaxed);
++    // SAFETY: the guard word, a u32 the title's threads change with locked adds.
++    let guard = unsafe { &*((base + GUARD) as *const AtomicU32) };
++    let _one = EMPTIER.lock().unwrap_or_else(|e| e.into_inner());
++    add(Count::Empties, 1);
++    if FIX.load(Ordering::Relaxed) {
++        let was = guard.fetch_add(CLAIM, Ordering::SeqCst);
++        check(was, "at the claim");
++        add(if was & COUNTED != 0 { Count::Waited } else { Count::NoneCounted }, 1);
++        let mut rounds = 0;
++        loop {
++            drain(guard);
++            let held = exclude();
++            let counted = guard.load(Ordering::SeqCst) & COUNTED;
++            if counted == 0 || rounds >= 100 {
++                if held {
++                    add(Count::EmptiesHeld, 1);
++                }
++                break;
++            }
++            // Counted in since the drain: let them run, then look again.
++            include();
++            add(Count::CountedIn, u64::from(counted.min(BELOW_ZERO)));
++            if first(Count::CountedIn) {
++                tracing::warn!(
++                    counted,
++                    "handle table: finish jobs counted in while the emptier held its claim; let run before the \
++                     emptying (the first 20 said; counted)"
++                );
++            }
++            rounds += 1;
++        }
++        clear(base);
++        include();
++        guard.fetch_sub(CLAIM, Ordering::SeqCst);
++    } else {
++        let was = guard.load(Ordering::SeqCst);
++        check(was, "at the title's read");
++        if was != 0 {
++            let old = guard.fetch_add(CLAIM, Ordering::SeqCst);
++            if old != 0 {
++                add(Count::Waited, 1);
++                // SAFETY: the title's own wait on its own event.
++                let (wait, event) = unsafe {
++                    (
++                        std::mem::transmute::<usize, extern "system" fn(usize) -> u64>(base + TITLE_WAIT),
++                        std::ptr::read_volatile((base + GUARD_EVENT) as *const usize),
++                    )
++                };
++                wait(event);
++            } else {
++                add(Count::NoneCounted, 1);
++            }
++            let at_store = guard.load(Ordering::SeqCst);
++            let erased = at_store & COUNTED;
++            if erased != 0 && erased < BELOW_ZERO {
++                add(Count::Erased, u64::from(erased));
++                if first(Count::Erased) {
++                    tracing::warn!(
++                        guard = format_args!("{at_store:#010x}"),
++                        "handle table: finish jobs counted in after the last one woke the emptier; its store of 0 \
++                         erases them (the title's sequence) (the first 20 said; counted)"
++                    );
++                }
++            }
++            guard.store(0, Ordering::SeqCst);
++        } else {
++            add(Count::NoneCounted, 1);
++        }
++        if exclude() {
++            add(Count::EmptiesHeld, 1);
++        }
++        // Counted in since the read of 0, or since the store of 0: the title
++        // empties with them counted.
++        let counted = guard.load(Ordering::SeqCst) & COUNTED;
++        clear(base);
++        include();
++        if counted != 0 && counted < BELOW_ZERO {
++            add(Count::CountedIn, u64::from(counted));
++            if first(Count::CountedIn) {
++                tracing::warn!(
++                    counted,
++                    read_zero = was == 0,
++                    "handle table: finish jobs counted in between the emptier's look at the word and its emptying \
++                     (the title's sequence) (the first 20 said; counted)"
++                );
++            }
++        }
++    }
++    LAST_EMPTY_END_US.store(now_us(), Ordering::Relaxed);
++    report();
++    0
++}
++
++/// The counts, at most once a minute, when any but the ordinary ones moved.
++fn report() {
++    let now = now_us();
++    let last = LAST_REPORT_US.load(Ordering::Relaxed);
++    if now.saturating_sub(last) < 60_000_000
++        || LAST_REPORT_US.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err()
++    {
++        return;
++    }
++    let t: [u64; COUNTS] = std::array::from_fn(|i| TALLY[i].swap(0, Ordering::Relaxed));
++    if NOTABLE.iter().all(|&c| t[c as usize] == 0) {
++        return;
++    }
++    let n = |c: Count| t[c as usize];
++    tracing::info!(
++        seconds = format_args!("{:.0}", (now - last) as f64 / 1e6),
++        emptyings = n(Count::Empties),
++        waited_for_finish_jobs = n(Count::Waited),
++        found_none_counted = n(Count::NoneCounted),
++        counted_in_during_window = n(Count::CountedIn),
++        erased_by_store = n(Count::Erased),
++        guard_read_wrong = n(Count::Wrong),
++        views = n(Count::Views),
++        views_held = n(Count::ViewsHeld),
++        emptyings_held = n(Count::EmptiesHeld),
++        skipped_not_in_table = n(Count::Missing),
++        found_on_second_look = n(Count::Late),
++        fix = FIX.load(Ordering::Relaxed),
++        "handle table: counts since the last report (said when any was out of the ordinary)"
++    );
++}
+diff --git a/apps/larp/src/heap_events.rs b/apps/larp/src/heap_events.rs
+index 88fb2fa..25fe1bf 100644
+--- a/apps/larp/src/heap_events.rs
++++ b/apps/larp/src/heap_events.rs
+@@ -1260,9 +1260,9 @@ extern "system" fn view_finished(vis: usize) -> u64 {
+     // SAFETY: the function as it was.
+     let original: extern "system" fn(usize) -> u64 = unsafe { original(VIEW_FINISH) };
+     if !heapfeed::on() {
+-        return original(vis);
++        return crate::handle_table::searching(|| original(vis));
+     }
+-    let result = original(vis);
++    let result = crate::handle_table::searching(|| original(vis));
+     let Some((t, image)) = TABLE.get() else {
+         return result;
+     };
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index 5c7c9e2..0604cf4 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -7,6 +7,7 @@ mod agility;
+ mod census;
+ mod console_free;
+ mod copyback;
++mod handle_table;
+ mod heap_events;
+ mod hooks;
+ mod inspect;
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+index 5645bf0..c7cc92a 100644
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -187,6 +187,7 @@ pub fn run(
+     crate::hooks::speech(&hash, image.base());
+     crate::hooks::video_planes(&hash, image.base());
+     crate::heap_events::heap_events(&hash, image.base());
++    crate::handle_table::install(&hash, image.base());
+     // Local (macOS): the title's console-only instructions that trap under Rosetta, taken out of its
+     // code (`LARP_TRAP_FREE=1`). After every hook above, so it sees the code as they left it.
+     crate::console_free::install(&hash, image.base());

@@ -127,6 +127,7 @@ final class Launcher: ObservableObject {
     @Published var frameRate = ""          // "" (the in-game menu's), 30, 40, 60: LARP_FRAME_RATE
     @Published var scaling = "aspect"      // LARP_SCALING
     @Published var gameMode = false        // LARP_GAME_MODE
+    @Published var speedUp = false         // LARP_TRAP_FREE and LARP_WIDE_COPY together (patches 0025, 0026)
     @Published var showAdvanced = false
     // config/options.ini
     @Published var resolution = "default"
@@ -179,6 +180,7 @@ final class Launcher: ObservableObject {
         frameRate = Ini.value(m, "LARP_FRAME_RATE") ?? ""
         scaling = Ini.value(m, "LARP_SCALING") == "stretch" ? "stretch" : "aspect"
         gameMode = Ini.value(m, "LARP_GAME_MODE") == "1"
+        speedUp = Ini.value(m, "LARP_TRAP_FREE") == "1" || Ini.value(m, "LARP_WIDE_COPY") == "1"
         let o = Ini.lines(paths.optionsIni)
         resolution = (Ini.value(o, "resolution") ?? "default").lowercased()
         let budget = (Ini.value(o, "stream_budget") ?? "default").lowercased()
@@ -249,6 +251,8 @@ final class Launcher: ObservableObject {
         m = Ini.setSwitch(m, "LARP_FRAME_RATE", frameRate.isEmpty ? nil : frameRate, default: "")
         m = Ini.setSwitch(m, "LARP_SCALING", scaling == "stretch" ? "stretch" : nil, default: "aspect")
         m = Ini.setSwitch(m, "LARP_GAME_MODE", gameMode ? "1" : nil, default: "0")
+        m = Ini.setSwitch(m, "LARP_TRAP_FREE", speedUp ? "1" : nil, default: "0")
+        m = Ini.setSwitch(m, "LARP_WIDE_COPY", speedUp ? "1" : nil, default: "0")
         Ini.save(m, paths.macosIni)
     }
 
@@ -718,8 +722,13 @@ struct ContentView: View {
         }
     }
 
+    /// A group's heading under the settings' title.
+    func groupHeader(_ title: String) -> some View {
+        Text(title).font(.callout).fontWeight(.regular).foregroundStyle(.secondary)
+    }
+
     @ViewBuilder var settingsSection: some View {
-        Section("Settings (from the next launch)") {
+        Section {
             LabeledContent("Game folder") {
                 HStack { Text(l.gameDir.isEmpty ? "none" : l.gameDir).lineLimit(1).truncationMode(.middle); Button("Choose…") { l.chooseGameFolder() } }
             }
@@ -727,6 +736,26 @@ struct ContentView: View {
                 Text("Xbox Series S").tag("series-s")
                 Text("Xbox Series X").tag("series-x")
             }.onChange(of: l.console) { l.saveMacos() }
+            Toggle(isOn: $l.ultimate) {
+                Text("Ultimate Edition Upgrade"); Text("Add-ons you own").font(.caption)
+            }.onChange(of: l.ultimate) { l.saveOptions() }
+            Toggle("Vice City Pack", isOn: $l.vcp).onChange(of: l.vcp) { l.saveOptions() }
+        } header: {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Settings (from the next launch)").font(.title3).fontWeight(.semibold).foregroundStyle(.primary)
+                groupHeader("Game")
+            }
+        }
+        .disabled(l.running || l.task != nil)
+        Section {
+            Picker("Output size", selection: $l.resolution) {
+                Text("Title").tag("default")
+                ForEach(["3840x2160", "2560x1440", "1920x1080", "1664x936", "1280x720"], id: \.self) { Text($0.replacingOccurrences(of: "x", with: " × ") + " (override)").tag($0) }
+            }.onChange(of: l.resolution) { l.saveOptions() }
+            Picker("Picture", selection: $l.scaling) {
+                Text("Black bars (keeps its shape)").tag("aspect")
+                Text("Stretch to fill").tag("stretch")
+            }.onChange(of: l.scaling) { l.saveMacos() }
             // larp's own cap is its F10 menu's; a launcher may fix it (LARP_FRAME_RATE), as larp's Windows launcher
             // does from options.ini, and the menu then shows it locked.
             Picker(selection: $l.frameRate) {
@@ -735,19 +764,21 @@ struct ContentView: View {
             } label: {
                 Text("Frame-rate cap"); Text("An override locks the cap in the F10 menu").font(.caption)
             }.onChange(of: l.frameRate) { l.saveMacos() }
-            Picker("Picture", selection: $l.scaling) {
-                Text("Black bars (keeps its shape)").tag("aspect")
-                Text("Stretch to fill").tag("stretch")
-            }.onChange(of: l.scaling) { l.saveMacos() }
+        } header: {
+            groupHeader("Display")
+        }
+        .disabled(l.running || l.task != nil)
+        Section {
+            // Patches 0025 and 0026 together (LARP_TRAP_FREE, LARP_WIDE_COPY); off unless chosen.
+            Toggle(isOn: $l.speedUp) {
+                Text("Rosetta speed-up (experimental)")
+                Text("Up to 30% higher frame rate. Can cause choppy audio, slow texture loading and freezes on fanless and lower-end Macs.").font(.caption)
+            }.onChange(of: l.speedUp) { l.saveMacos() }
             Toggle(isOn: $l.gameMode) {
-                Text("Game Mode"); Text(s["game_mode_tool"] == "1" ? "forced on while the game runs" : "needs Xcode").font(.caption)
+                Text("Game Mode"); Text(s["game_mode_tool"] == "1" ? "Forced on while the game runs" : "Needs Xcode").font(.caption)
             }.disabled(s["game_mode_tool"] != "1").onChange(of: l.gameMode) { l.saveMacos() }
-            Picker("Output size", selection: $l.resolution) {
-                Text("Title").tag("default")
-                ForEach(["3840x2160", "2560x1440", "1920x1080", "1664x936", "1280x720"], id: \.self) { Text($0.replacingOccurrences(of: "x", with: " × ") + " (override)").tag($0) }
-            }.onChange(of: l.resolution) { l.saveOptions() }
-            Toggle("Ultimate Edition Upgrade (owned)", isOn: $l.ultimate).onChange(of: l.ultimate) { l.saveOptions() }
-            Toggle("Vice City Pack (owned)", isOn: $l.vcp).onChange(of: l.vcp) { l.saveOptions() }
+        } header: {
+            groupHeader("Mac")
         }
         .disabled(l.running || l.task != nil)
     }
@@ -784,7 +815,7 @@ struct ContentView: View {
                 Text("config/macos.ini"); Text("Every launcher switch, with its default").font(.caption)
             }
         } header: {
-            Text("Advanced")
+            Text("Advanced").font(.body).fontWeight(.regular).foregroundStyle(.secondary)
         }
         .disabled(l.running || l.task != nil)
     }

@@ -62,7 +62,7 @@ engine/         nothing to edit
   larp/           the official larp source, unmodified (the macOS changes are applied at build time)
   bin/            larp's runtime files from its release package (DLSS, FSR, SDL3, D3D12, MSVC); bin/RUNTIME.txt
   macos/          the macOS layer
-    patches/        0001–0012, 0014, 0015, 0018–0027 (0013, 0016, 0017 retired): what each fixes and which
+    patches/        0001–0012, 0014, 0015, 0018–0028 (0013, 0016, 0017 retired): what each fixes and which
                     switch it uses (patches/README.txt: index first)
     run.sh          plays (Play.app runs it, or run it in Terminal); its top lists its options and every
                     variable, with its default and its patch

@@ -35,27 +35,16 @@ larp, the macOS compatibility patches and the supported game build were tested t
 
 1. Double-click **`Play.app`**. If macOS says it cannot verify it (a downloaded copy is not notarized): System
    Settings › Privacy & Security › Open Anyway, once.
-2. The first time, it checks this Mac and CrossOver; under Settings choose the game's folder and the console
-   the game sees (Series S, the default, or Series X: more demanding, 48 GB recommended). **Set up** sets up
-   the bottle, and the same button then reads **Play**. Its settings also cover the frame-rate cap, the
-   picture, the output size and the add-ons you own. The frame-rate cap is the in-game F10 menu's; Play.app
-   can override it, which locks it there. `frame_rate` in `config/options.ini` is not used on the Mac.
+2. Choose the game's folder, press **Set up**, then **Play**. Anything missing shows under Status.
 
 Mouse and keyboard work as `config/bindings.ini` binds them, and so do Xbox, DualShock 4 and DualSense pads.
 
-The first launch compiles every shader: 15+ minutes at the title screen, once per Mac.
+## Updating
 
-Everything you may edit is in `config/`; everything the game writes is in `user/`: saves and the F10 settings
-in `user/data/`, caches in `user/cache/`, the log in `user/logs/play.log`.
-
-From Terminal: `engine/macos/run.sh` plays (any setting of `config/macos.ini` can be given for one launch, as
-`LARP_FRAME_RATE=30 engine/macos/run.sh`); `engine/macos/setup.sh` sets up, without questions with
-`--game <folder> [--console s|x] [--build] --yes`.
-
-Updating: put the new version in a new folder, then copy by hand, with the game closed, the old folder's `user/`
-and `config/` into it (keeps your saves and settings and skips the long first compile). From 1.4 or older, copy its
-`data/` to `user/data/` and `cache/` to `user/cache/` instead; `game-dir.txt`, `console.txt` and
-`crossover-app.txt` are now lines of `config/macos.ini`.
+Put the new version in a new folder, then, with the game closed, copy the old folder's `user/` and `config/` into
+it: your saves, settings and compiled shaders come along. From 1.4 or older, copy its `data/` to `user/data/` and
+`cache/` to `user/cache/` instead; `game-dir.txt`, `console.txt` and `crossover-app.txt` are now lines of
+`config/macos.ini`.
 
 ## Layout
 
@@ -64,18 +53,19 @@ Play.app        the launcher: setup the first time, then play
 config/         everything you may edit
   macos.ini       the game's folder, the console, the CrossOver app, and every launcher switch (commented out
                   with its default)
-  options.ini     larp's options: the output size, the add-ons you own, the stream budget (the frame-rate
-                  cap is the in-game F10 menu's)
+  options.ini     larp's options: the output size, the add-ons you own, the stream budget (its frame_rate is
+                  not used on the Mac: the cap is the in-game F10 menu's)
   bindings.ini    mouse and keyboard: what each key and button does, and the mouse's sensitivity
-user/           everything the game writes: data/ (saves, F10 settings), cache/, logs/
+user/           everything the game writes: data/ (saves, F10 settings), cache/, logs/ (play.log)
 engine/         nothing to edit
   larp/           the official larp source, unmodified (the macOS changes are applied at build time)
   bin/            larp's runtime files from its release package (DLSS, FSR, SDL3, D3D12, MSVC); bin/RUNTIME.txt
   macos/          the macOS layer
     patches/        0001–0012, 0014, 0015, 0018–0027 (0013, 0016, 0017 retired): what each fixes and which
                     switch it uses (patches/README.txt: index first)
-    run.sh          the launcher script; its top lists every variable, its default and its patch
-    setup.sh        what Play.app's Set up runs
+    run.sh          plays (Play.app runs it, or run it in Terminal); its top lists its options and every
+                    variable, with its default and its patch
+    setup.sh        what Play.app's Set up runs, or run it in Terminal; its top lists its options
     launcher/       Play.app's source and build.sh (Apple's Command Line Tools)
     larp-mac.exe, maskfix*, shader-replace/   prebuilt programs (rebuilt by setup.sh --build)
     src/            build scripts, maskfix sources, find-sites.py

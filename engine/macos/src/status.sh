@@ -84,4 +84,7 @@ if [ -f "$log" ]; then
   say last_run "$(date -r "$log" '+%Y-%m-%d %H:%M')"
   crash="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a -E '^larp: .* 0x[0-9a-f]{8} at |panicked at|stall: no frame begun for 60 s' | tail -n1 | cut -c1-300)"
   say last_crash "$crash"
+  # Patch 0028 skipped a handle the game would have searched for forever (the game kept running).
+  skip="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a -F 'a view looks up a handle that is not in the table' | tail -n1 | cut -c1-300)"
+  say last_skip "$skip"
 fi

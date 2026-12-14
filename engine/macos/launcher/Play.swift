@@ -498,6 +498,18 @@ enum Report {
         }
         if !read.isEmpty { out += ["", "--- settings"] + read.prefix(24) }
 
+        // Patch 0028's lines: whether it was on, then its warnings (a skip is one: a handle the game would have
+        // searched for forever, with the table's count then), then its latest counts.
+        let handles = lines.filter { $0.contains("larp::handle_table:") }
+        if !handles.isEmpty {
+            let started = handles.filter { $0.contains("handle table (patch 0028)") }.prefix(1)
+            let warned = handles.filter { $0.contains(" WARN ") && !$0.contains("handle table (patch 0028)") }.prefix(12)
+            let counted = handles.filter { $0.contains("counts since the last report") }.suffix(3)
+            let shown = Array(started) + Array(warned) + Array(counted)
+            out += ["", "--- handle table (patch 0028)"] + shown
+            if handles.count > shown.count { out.append("(\(handles.count - shown.count) more)") }
+        }
+
         // The first thing that ended the run normally: a stall line (with its waits), a crash (with its registers
         // and frames), or a panic.
         var end: Int? = nil
@@ -682,6 +694,14 @@ struct ContentView: View {
                 LabeledContent("Last run (\(s["last_run"] ?? "?"))") {
                     VStack(alignment: .trailing) {
                         Text(l.masked(crash)).font(.caption).foregroundStyle(.red).textSelection(.enabled).lineLimit(3)
+                        Button("Copy report") { l.copyReport() }
+                    }
+                }
+            } else if let skip = s["last_skip"], !skip.isEmpty, !l.running {
+                // Patch 0028 skipped a handle the game would have searched for forever: the game kept running.
+                LabeledContent("Last run (\(s["last_run"] ?? "?"))") {
+                    VStack(alignment: .trailing) {
+                        Text("A freeze was avoided (patch 0028)").font(.caption).foregroundStyle(.orange)
                         Button("Copy report") { l.copyReport() }
                     }
                 }

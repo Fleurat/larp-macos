@@ -73,6 +73,10 @@
 #   LARP_FEED_WATCHDOG      1                   the title's 30 s watchdog fed (slow first frames)    patch 0004
 #   LARP_FULL_BARRIER       dispatch            Metal 4 only: barrier after each compute pass        patch 0011
 #   LARP_HANDLE_FIX         1                   the frame-stop fix (a handle searched for forever)   patch 0028
+#   LARP_QUEUE_RECOVERY     1                   a GPU queue that macOS stopped running replaced by a
+#                                               new one, so the picture comes back (0: off)          patch 0035
+#   LARP_GPU_TRAIL          1                   a stall's report names the lists the GPU has not run,
+#                                               with their pipelines (0: off)                        patch 0035
 #
 # Speed under Rosetta
 #   LARP_TRAP_FREE          1                   the game's console-only instructions replaced before it

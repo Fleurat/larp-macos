@@ -55,6 +55,7 @@ Larp was developed for Windows, taking the source and running it through CrossOv
   - Vector stores Rosetta can't run are replaced when the game loads.
   - The game's 30 s watchdog is fed for the whole run, so slow first frames don't end it.
   - A handle missing from the game's table is skipped for a frame instead of searched for forever (freeze).
+  - A GPU queue that macOS stops running after GPU errors is replaced, so the picture comes back instead of staying frozen.
 - **Shaders and graphics**
   - Shader translation adjusted for Apple's shader converter: vertex attributes, mesh shaders, no doubles, group memory, 64-bit atomics, sample gradients, quad reads.
   - 3-channel 32-bit buffer views split for Metal.

@@ -514,6 +514,17 @@ enum Report {
             if handles.count > shown.count { out.append("(\(handles.count - shown.count) more)") }
         }
 
+        // Patch 0035's lines: whether it was on, then each queue it found stopped and replaced (or work it saw
+        // lost), and the swap chain made again on a new queue.
+        let queued = lines.filter { $0.contains("host queues") || $0.contains("swap chain: made again") }
+        if !queued.isEmpty {
+            let started = queued.filter { $0.contains(" INFO ") }.prefix(1)
+            let warned = queued.filter { !$0.contains(" INFO ") }.prefix(16)
+            let shown = Array(started) + Array(warned)
+            out += ["", "--- GPU queues (patch 0035)"] + shown
+            if queued.count > shown.count { out.append("(\(queued.count - shown.count) more)") }
+        }
+
         // The first thing that ended the run normally: a stall line (with its waits), a crash (with its registers
         // and frames), or a panic.
         var end: Int? = nil
@@ -523,7 +534,9 @@ enum Report {
                 end = end ?? i
                 what.append(line)
                 var j = i + 1
-                while j < lines.count, lines[j].hasPrefix("  thread "), !lines[j].contains(" start ") { what.append(lines[j]); j += 1 }
+                // its waits and the host queues' state, each a line of its own ("  stall: ...")
+                while j < lines.count, lines[j].contains("larp_gpu::stall:   stall: ")
+                        || (lines[j].hasPrefix("  thread ") && !lines[j].contains(" start ")) { what.append(lines[j]); j += 1 }
             } else if line.range(of: #"^larp: .* 0x[0-9a-f]{8} at "#, options: .regularExpression) != nil {
                 end = end ?? i
                 what.append(line)
@@ -706,6 +719,14 @@ struct ContentView: View {
                 LabeledContent("Last run (\(s["last_run"] ?? "?"))") {
                     VStack(alignment: .trailing) {
                         Text("A freeze was avoided (patch 0028)").font(.caption).foregroundStyle(.orange)
+                        Button("Copy report") { l.copyReport() }
+                    }
+                }
+            } else if let back = s["last_recovered"], !back.isEmpty, !l.running {
+                // Patch 0035 replaced a queue macOS had stopped running: the picture came back.
+                LabeledContent("Last run (\(s["last_run"] ?? "?"))") {
+                    VStack(alignment: .trailing) {
+                        Text("The picture came back after a GPU stop (patch 0035)").font(.caption).foregroundStyle(.orange)
                         Button("Copy report") { l.copyReport() }
                     }
                 }

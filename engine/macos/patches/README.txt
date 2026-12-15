@@ -53,6 +53,8 @@ PATCH INDEX (one line each; the notes further down and the top of each file say 
   0033  with the speed-up, fence waits sleep instead of spinning       LARP_FENCE_WAIT (sleep)
   0034  Opus decoded beside the game's audio thread, as on console     LARP_APU_ASYNC (1)
         (the game takes each result later; never waited for)
+  0035  a GPU queue macOS stopped running is replaced by a new one:    LARP_QUEUE_RECOVERY (1)
+        (the picture comes back; a stall names the GPU's stuck work)   LARP_GPU_TRAIL (1)
 
   Not patches, set in run.sh: D3DM_MTL4=0 (Metal 3; Metal 4 measured slower), D3DM_ENABLE_METALFX=1 (DLSS
   upscaling on MetalFX), LARP_ALIAS_SHARE=1, WINEMSYNC=1, ROSETTA_ADVERTISE_AVX=1. Shader-translation switches
@@ -271,6 +273,17 @@ frames. 0034: Opus packets are decoded on a thread of larp's, as the console's a
 inside the game's call on its real-time audio thread, which a throttled fast core could no longer carry (the game
 takes each result about 4 ms later and never waited for one). Measured together on a fanless M5 with the speed-up
 on: sound and texture streaming held under heavy throttling.
+
+0035: under D3DMetal, after GPU errors macOS can stop running a queue: what is sent to it is ignored, presents
+included, while its fence still completes, so the game runs on behind a picture that no longer changes. A list of
+larp's now marks each signal of a host queue's fence, and a fence that passes a mark that never landed had its
+work skipped. The mark is then sent alone: if it runs, the loss is logged; if it is ignored too, a new queue takes
+the old one's place and the next present makes the swap chain again on it, so the picture comes back. It does not
+shorten the stop itself: the picture returns once macOS has ended the work that hung. Each host list also ends
+with a mark of its own, so a stall's report names the first list each queue has not finished, with the pipelines
+it binds: what such a stop needs to be traced to its cause, which is not known yet. Tested by making macOS stop
+the queue on purpose (LARP_TEST_QUEUE_STOP): the queue was replaced at once and nothing sent after it was
+ignored. In an hour of play the marks cost no measurable frame time.
 
 UPDATING LARP (maintainers; not for players, the README tells them to leave engine/larp/ alone)
 

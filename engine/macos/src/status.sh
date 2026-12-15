@@ -87,4 +87,7 @@ if [ -f "$log" ]; then
   # Patch 0028 skipped a handle the game would have searched for forever (the game kept running).
   skip="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a -F 'a view looks up a handle that is not in the table' | tail -n1 | cut -c1-300)"
   say last_skip "$skip"
+  # Patch 0035 replaced a GPU queue macOS had stopped running (the picture came back); its tests not counted.
+  back="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a -F 'a new queue runs it now' | grep -a -v -F 'test=true' | tail -n1 | cut -c1-300)"
+  say last_recovered "$back"
 fi

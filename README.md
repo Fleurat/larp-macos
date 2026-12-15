@@ -103,8 +103,8 @@ engine/         nothing to edit
   larp/           the official larp source, unmodified (the macOS changes are applied at build time)
   bin/            larp's runtime files from its release package (DLSS, FSR, SDL3, D3D12, MSVC); bin/RUNTIME.txt
   macos/          the macOS layer
-    patches/        0001–0012, 0014, 0015, 0018–0034 (0013, 0016, 0017 retired): what each fixes and which
-                    switch it uses (patches/README.txt: index first)
+    patches/        the macOS patches: what each fixes and which switch it uses
+                    (patches/README.txt: index first)
     run.sh          plays (Play.app runs it, or run it in Terminal); its top lists its options and every
                     variable, with its default and its patch
     setup.sh        what Play.app's Set up runs, or run it in Terminal; its top lists its options
@@ -112,7 +112,7 @@ engine/         nothing to edit
     larp-mac.exe, maskfix*, shader-replace/   prebuilt programs (rebuilt by setup.sh --build)
     src/            build scripts, maskfix sources, find-sites.py
     tools/          dxc (shader compiler), gnullvm-cc.sh (linker wrapper); preload/ Microsoft's d3dcompiler_47
-docs/           README images and their generator
+docs/           README images and their generators
 ```
 
 </details>
@@ -122,21 +122,10 @@ docs/           README images and their generator
 <details>
 <summary><h2>Translation path</h2></summary>
 
-```
-Xbox Series title            x86-64 code, Xbox system APIs, console GPU commands and shaders
-   │
-larp-mac.exe                 larp with its macOS patches, built as a Windows x86-64 program
-   │   • loads the game and patches it in memory
-   │   • runs the Xbox system APIs itself (memory, storage, input, saves, audio)
-   │   • turns the console's GPU work into Direct3D 12 and its shaders into DXIL
-   │
-CrossOver Preview (Wine)     runs Windows programs on macOS, in the bottle "CNF Larp"
-   │   • D3DMetal: Direct3D 12 → Metal, DXIL → Metal shaders, DLSS → MetalFX
-   │
-Rosetta 2                    runs all the x86-64 code (game, larp, Wine) on Apple Silicon
-   │
-macOS · Metal · Apple GPU
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/translation-path-dark.svg">
+  <img alt="Xbox Series title, your files (x86-64 code, Xbox system APIs, console GPU commands and shaders) → larp-mac.exe, from this repository (larp with its macOS patches, built as a Windows x86-64 program: loads the game and patches it in memory, runs the Xbox system APIs itself, turns the console's GPU work into Direct3D 12 and its shaders into DXIL) → CrossOver Preview (Wine, in the bottle CNF Larp; D3DMetal: Direct3D 12 to Metal, DXIL to Metal shaders, DLSS to MetalFX) → Rosetta 2 (runs all the x86-64 code on Apple Silicon) → macOS, Metal, Apple GPU." src="docs/translation-path-light.svg" width="100%">
+</picture>
 
 </details>
 

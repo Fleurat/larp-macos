@@ -1,0 +1,284 @@
+Local (macOS): larp's threads that stand in for the console's hardware (XMA decoding, storage and its
+decompression, the GPU's front end, the spatial audio stream) raise their macOS precedence when they start: ahead of
+the title's job workers, behind its real-time audio. Switch: LARP_HW_FIRST=0 (the default priority).
+
+On the console these are hardware units, never behind a game thread. Here they are larp's threads, and at the
+default priority (macOS base 31) they ranked below the title's job workers (40): with the 0025 speed-up on they waited
+for a core about 1 and 3.7 times their own CPU time at full clock (XMA, inflate), against 0.6 and 2.2 with it off.
+Raised by 17 (base 48), XMA decoding waits almost none (0.03 times). The priority is set with thread_policy_set
+(THREAD_PRECEDENCE_POLICY) sent through mach_msg2 as a kernel-object call, from Windows code: the quality-of-service
+call is refused for threads whose priority Wine has set.
+---
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index c939630..760557b 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -5112,16 +5112,25 @@ fn late_helper() {
+ fn late_threads() {
+     static HELPER: std::sync::Once = std::sync::Once::new();
+     HELPER.call_once(|| {
+-        if let Err(e) = std::thread::Builder::new().name("larp-late-wait".into()).spawn(late_helper) {
++        if let Err(e) = std::thread::Builder::new().name("larp-late-wait".into()).spawn(|| {
++            crate::hwprio::enter("GPU late wait");
++            late_helper()
++        }) {
+             tracing::warn!(error = %e, "submissions: no thread to look at what queues hold once flights land");
+         }
+         // Without it landed lists would never come back for reuse.
+-        if let Err(e) = std::thread::Builder::new().name("larp-land".into()).spawn(lander) {
++        if let Err(e) = std::thread::Builder::new().name("larp-land".into()).spawn(|| {
++            crate::hwprio::enter("GPU land");
++            lander()
++        }) {
+             fail(format_args!("no thread to reset the lists of landed submissions: {e}"));
+         }
+         tracing::debug!("submissions: sent to the card without a wait for each, landed by a thread of their own");
+         // Without it nothing would ever land.
+-        if let Err(e) = std::thread::Builder::new().name("larp-relay".into()).spawn(relay_worker) {
++        if let Err(e) = std::thread::Builder::new().name("larp-relay".into()).spawn(|| {
++            crate::hwprio::enter("GPU relay");
++            relay_worker()
++        }) {
+             fail(format_args!("no thread to land submissions sent ahead: {e}"));
+         }
+     });
+@@ -5936,11 +5945,17 @@ impl Host {
+         WATCH.call_once(|| {
+             for queue in [crate::queues::GRAPHICS, crate::queues::COMPUTE] {
+                 let name = format!("larp-card-clock-{}", crate::queues::name(queue));
+-                if let Err(e) = std::thread::Builder::new().name(name).spawn(move || card_clock_watch(clock, queue)) {
++                if let Err(e) = std::thread::Builder::new().name(name).spawn(move || {
++                    crate::hwprio::enter("GPU clock");
++                    card_clock_watch(clock, queue)
++                }) {
+                     tracing::warn!(error = %e, "card's clock: no thread; its idle times stay 0");
+                 }
+                 let name = format!("larp-card-clock-{}-held", crate::queues::name(queue));
+-                if let Err(e) = std::thread::Builder::new().name(name).spawn(move || card_clock_held(clock, queue)) {
++                if let Err(e) = std::thread::Builder::new().name(name).spawn(move || {
++                    crate::hwprio::enter("GPU clock held");
++                    card_clock_held(clock, queue)
++                }) {
+                     tracing::warn!(error = %e, "card's clock: no thread; its held times stay 0");
+                 }
+             }
+diff --git a/crates/larp-gpu/src/hwprio.rs b/crates/larp-gpu/src/hwprio.rs
+new file mode 100644
+index 0000000..5e1ccff
+--- /dev/null
++++ b/crates/larp-gpu/src/hwprio.rs
+@@ -0,0 +1,119 @@
++//! larp-macos patch 0031: larp's threads that stand in for the console's hardware run ahead of the title's job
++//! workers (`LARP_HW_FIRST=0` leaves them at the default).
++//!
++//! On the console, XMA decoding, storage and its decompression, and the GPU's front end are hardware: they never
++//! wait behind a game thread. Here they are larp's threads, and at the default priority (macOS base 31) they
++//! ranked below the title's job workers (40). With the speed-up on they waited for a core 1.0 (XMA) and 3.7
++//! (inflate) times their own CPU time at full clock, against 0.6 and 2.2 with it off.
++//! Each now raises its own precedence by 17 when it starts (base 48 in the game): above the job workers, below
++//! the title's real-time audio (63). The quality-of-service route is refused for threads whose priority Wine
++//! has set, so this is `thread_policy_set` (THREAD_PRECEDENCE_POLICY), MIG 3617, sent through `mach_msg2_trap`
++//! as a kernel-object call: raw Mach traps from Windows code, which Rosetta passes to the host kernel. Checked
++//! under CrossOver in a small program first (26 to 43 in a process whose base was 26; both calls 0).
++
++use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
++
++/// The precedence added: 31 + 17 = 48 in the game.
++const IMPORTANCE: i32 = 17;
++
++static RAISED: AtomicU32 = AtomicU32::new(0);
++static REFUSED: AtomicU32 = AtomicU32::new(0);
++
++/// A Darwin Mach trap without arguments.
++unsafe fn trap0(nr: u64) -> u64 {
++    let r: u64;
++    // SAFETY (caller): a trap that takes no arguments; `syscall` clobbers rcx and r11, and rdx may carry a
++    // second word back.
++    unsafe {
++        core::arch::asm!("syscall", inlateout("rax") 0x0100_0000u64 + nr => r, lateout("rcx") _, lateout("r11") _,
++            lateout("rdx") _, options(nostack));
++    }
++    r
++}
++
++#[repr(C, align(8))]
++struct Msg {
++    bits: u32,
++    size: u32,
++    remote: u32,
++    local: u32,
++    voucher: u32,
++    id: u32,
++    ndr: [u8; 8],
++    flavor: i32,
++    count: u32,
++    info: [i32; 16],
++    spare: [u8; 32],
++}
++
++/// `thread_policy_set(mach_thread_self(), THREAD_PRECEDENCE_POLICY, {importance})`: the mach_msg2 result and the
++/// routine's.
++fn set_precedence(importance: i32) -> (u64, i32) {
++    // SAFETY: thread_self_trap (27) and mach_reply_port (26) take no arguments.
++    let thread = unsafe { trap0(27) } as u32;
++    let reply = unsafe { trap0(26) } as u32;
++    let mut msg = Msg {
++        bits: 0x1513, // COPY_SEND to the thread, MAKE_SEND_ONCE for the reply
++        size: 44,     // header, NDR, flavor, count and one integer
++        remote: thread,
++        local: reply,
++        voucher: 0,
++        id: 3617,
++        ndr: [0, 0, 0, 0, 1, 0, 0, 0],
++        flavor: 3, // THREAD_PRECEDENCE_POLICY
++        count: 1,
++        info: [0; 16],
++        spare: [0; 32],
++    };
++    msg.info[0] = importance;
++    let options: u64 = 0x2_0000_0003; // MACH64_SEND_KOBJECT_CALL | MACH64_RCV_MSG | MACH64_SEND_MSG
++    let bits_and_size = 0x1513u64 | (44u64 << 32);
++    let ports = thread as u64 | ((reply as u64) << 32);
++    let voucher_and_id = 3617u64 << 32;
++    let descriptors_and_receive = (reply as u64) << 32;
++    let (receive_size, timeout) = (core::mem::size_of::<Msg>() as u64, 0u64);
++    let ret: u64;
++    // SAFETY: mach_msg2_trap (47) with our buffer for the message and its reply; its seventh and eighth arguments
++    // are read from the stack above the return-address slot, which the `sub` leaves room for.
++    unsafe {
++        core::arch::asm!(
++            "sub rsp, 32",
++            "mov [rsp + 8], {receive_size}",
++            "mov [rsp + 16], {timeout}",
++            "syscall",
++            "add rsp, 32",
++            receive_size = in(reg) receive_size,
++            timeout = in(reg) timeout,
++            inlateout("rax") 0x0100_0000u64 + 47 => ret,
++            in("rdi") &mut msg as *mut Msg,
++            in("rsi") options,
++            inlateout("rdx") bits_and_size => _,
++            in("r10") ports,
++            in("r8") voucher_and_id,
++            in("r9") descriptors_and_receive,
++            lateout("rcx") _,
++            lateout("r11") _,
++        );
++    }
++    // The reply's return code lands at offset 32, where `flavor` was.
++    (ret, msg.flavor)
++}
++
++/// Called first on each such thread; `what` names it in the log.
++pub fn enter(what: &str) {
++    if std::env::var("LARP_HW_FIRST").is_ok_and(|v| v.trim() == "0") {
++        return;
++    }
++    let (sent, routine) = set_precedence(IMPORTANCE);
++    if sent == 0 && routine == 0 {
++        if RAISED.fetch_add(1, Relaxed) == 0 {
++            tracing::info!(
++                "hardware threads: larp's stand-ins for the console's hardware run at precedence +{IMPORTANCE}, ahead of \
++                 the title's job workers and behind its real-time audio (patch 0031)"
++            );
++        }
++        tracing::debug!(thread = what, "hardware threads: raised");
++    } else if REFUSED.fetch_add(1, Relaxed) < 4 {
++        tracing::warn!(thread = what, sent = format_args!("{sent:#x}"), routine, "hardware threads: not raised; default priority");
++    }
++}
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index e97b2f8..08a66af 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -121,6 +121,7 @@ mod vmcalls;
+ mod watch;
+ pub mod wcheap;
+ pub mod wcdemand;
++pub mod hwprio;
+ #[cfg(feature = "diagnostics")]
+ mod writers;
+ 
+diff --git a/crates/larp-gpu/src/queue.rs b/crates/larp-gpu/src/queue.rs
+index 5665e6e..7d90098 100644
+--- a/crates/larp-gpu/src/queue.rs
++++ b/crates/larp-gpu/src/queue.rs
+@@ -184,7 +184,10 @@ fn stands_at_value(stands: bool) {
+     if stands {
+         static WATCHER: std::sync::Once = std::sync::Once::new();
+         WATCHER.call_once(|| {
+-            if let Err(e) = std::thread::Builder::new().name("larp-value-wait".into()).spawn(watch_values) {
++            if let Err(e) = std::thread::Builder::new().name("larp-value-wait".into()).spawn(|| {
++                crate::hwprio::enter("GPU value wait");
++                watch_values()
++            }) {
+                 tracing::warn!(error = %e, "queues: no thread to watch the memory values they wait for");
+             }
+         });
+diff --git a/crates/larp-hle/src/modules/audio.rs b/crates/larp-hle/src/modules/audio.rs
+index b54387c..db82a97 100644
+--- a/crates/larp-hle/src/modules/audio.rs
++++ b/crates/larp-hle/src/modules/audio.rs
+@@ -838,6 +838,7 @@ fn wake_decoder() {
+             std::thread::Builder::new()
+                 .name("larp XMA decoder".into())
+                 .spawn(|| {
++                    larp_gpu::hwprio::enter("XMA decoder");
+                     #[cfg(feature = "diagnostics")]
+                     larp_gpu::on_report(count::report);
+                     let mut busy = Vec::new();
+diff --git a/crates/larp-hle/src/modules/dstorage.rs b/crates/larp-hle/src/modules/dstorage.rs
+index 8c0d622..29d8c5f 100644
+--- a/crates/larp-hle/src/modules/dstorage.rs
++++ b/crates/larp-hle/src/modules/dstorage.rs
+@@ -436,7 +436,10 @@ fn scheduler() -> Option<&'static Scheduler> {
+             .filter(|i| {
+                 std::thread::Builder::new()
+                     .name(format!("dstorage {i}"))
+-                    .spawn(|| work(scheduler))
++                    .spawn(|| {
++                        larp_gpu::hwprio::enter("storage");
++                        work(scheduler)
++                    })
+                     .is_ok()
+             })
+             .count();
+diff --git a/crates/larp-hle/src/modules/dstorage/store.rs b/crates/larp-hle/src/modules/dstorage/store.rs
+index a02e6f8..a758509 100644
+--- a/crates/larp-hle/src/modules/dstorage/store.rs
++++ b/crates/larp-hle/src/modules/dstorage/store.rs
+@@ -145,6 +145,7 @@ pub(crate) fn open(dir: PathBuf) {
+     let started = std::thread::Builder::new()
+         .name("dstorage store".into())
+         .spawn(move || {
++            larp_gpu::hwprio::enter("storage store");
+             let Some(store) = STORE.get() else { return };
+             match load(store, &dir) {
+                 Ok(files) => {
+diff --git a/crates/larp-hle/src/modules/spatial.rs b/crates/larp-hle/src/modules/spatial.rs
+index 59a22e8..aeef129 100644
+--- a/crates/larp-hle/src/modules/spatial.rs
++++ b/crates/larp-hle/src/modules/spatial.rs
+@@ -614,14 +614,20 @@ unsafe fn own_stream(params: *const c_void, iid: *const Guid, out: *mut *mut c_v
+                 .name("larp spatial feed".into())
+                 .spawn({
+                     let shared = shared.clone();
+-                    move || shared.feed()
++                    move || {
++                        larp_gpu::hwprio::enter("spatial feed");
++                        shared.feed()
++                    }
+                 })
+                 .ok();
+             let clock = std::thread::Builder::new()
+                 .name("larp spatial clock".into())
+                 .spawn({
+                     let shared = shared.clone();
+-                    move || shared.clock()
++                    move || {
++                        larp_gpu::hwprio::enter("spatial clock");
++                        shared.clock()
++                    }
+                 })
+                 .ok();
+             let stream = Box::new(Stream {

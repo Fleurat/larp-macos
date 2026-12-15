@@ -3,11 +3,7 @@
 > [!IMPORTANT]
 > **No title files are included.** Bring your own legally obtained copy of the title. Play.app asks for its folder, and it runs from there, read-only.
 
-Runs an Xbox Series title on an Apple Silicon Mac: the official larp compatibility layer with the macOS fixes it needs (in `engine/macos/`), run through CrossOver Preview's D3DMetal and Rosetta 2.
-
-larp, the macOS compatibility patches and the supported game build were tested together and are updated together in this repository. Don't drop a newer larp into `engine/larp/`: the patches will no longer apply correctly.
-
-> **Performance will be further improved as CNF upstream updates are available.**
+Translation layer that can run an Xbox Series title on an Apple Silicon Mac. It uses the original larp source with additional macOS fixes to run through CrossOver Preview's D3DMetal and Rosetta 2. [What does this repository add to larp?](#what-does-this-repository-add-to-larp)
 
 ## Requirements
 
@@ -47,6 +43,50 @@ it: your saves, settings and compiled shaders come along. From 1.4 or older, cop
 `config/macos.ini`.
 
 <details>
+<summary><h2>What does this repository add to larp?</h2></summary>
+
+Larp was developed for Windows, taking the source and running it through CrossOver will result in a broken non-working title and have a ton of quirks that show up, the fixes below aim to make it work as intended and as seamless as it can be:
+
+- **Play.app**
+  - Installation, setup and play in one app. Without it, each step is a separate Terminal job: checking the requirements, setting up the CrossOver bottle, building the programs, editing the ini files and launching the game.
+  - Runs the game with its folder read-only and no network. Settings are in `config/`; saves, compiled shaders and logs in `user/`.
+- **Loading and stability**
+  - Live memory views are no longer unmapped to join or cut them (loading crash).
+  - Vector stores Rosetta can't run are replaced when the game loads.
+  - The game's 30 s watchdog is fed for the whole run, so slow first frames don't end it.
+  - A handle missing from the game's table is skipped for a frame instead of searched for forever (freeze).
+- **Shaders and graphics**
+  - Shader translation adjusted for Apple's shader converter: vertex attributes, mesh shaders, no doubles, group memory, 64-bit atomics, sample gradients, quad reads.
+  - 3-channel 32-bit buffer views split for Metal.
+  - Unsigned targets cleared to +inf hold D3D12's value instead of 0 (depth of field patches).
+  - Writable texture sizes read at level 0 (blocky shadows).
+  - Full barrier after each compute pass on Metal 4.
+  - GPU memory budget set by hand, since the Mac's memory is shared.
+  - Shader cache keyed by a version name and kept across rebuilds.
+  - Presents at vsync, smooth while macOS composites the window.
+- **Ray tracing**
+  - Acceleration structures in buffers of their own.
+  - Ray-list programs loop to the end of the list.
+  - Room left in compacted sizes, so structures survive an update that grows them.
+  - Replacement shaders for D3DMetal's view heap.
+- **Input and audio**
+  - Input polling never waits on a blocked game callback or a busy menu.
+  - Keyboard input catches up after a stall (F10 reset, pause), and closing the F10 menu can't leave the game without input.
+  - A pad connected later is found.
+  - Mouse clicks are held while pipelines warm up.
+  - Sound on outputs not at 48 kHz (Bluetooth headphones) goes through larp's spatial stream, paced as at 48 kHz.
+- **Speed-up (on by default; a switch in Play.app)**
+  - The console processor's own instructions run without exceptions, and its waits for the GPU sleep instead of spinning.
+- **Cores and audio**
+  - larp's stand-ins for the console's hardware (audio decoding, storage, the GPU's front end) run ahead of the game's job workers.
+  - The game's threads share the cores at one priority, its real-time audio above, since a Mac can't give them cores of their own as the console does.
+  - Opus audio is decoded beside the game's audio thread, as the console's audio unit does.
+
+</details>
+
+---
+
+<details>
 <summary><h2>Layout</h2></summary>
 
 ```
@@ -62,7 +102,7 @@ engine/         nothing to edit
   larp/           the official larp source, unmodified (the macOS changes are applied at build time)
   bin/            larp's runtime files from its release package (DLSS, FSR, SDL3, D3D12, MSVC); bin/RUNTIME.txt
   macos/          the macOS layer
-    patches/        0001–0012, 0014, 0015, 0018–0028 (0013, 0016, 0017 retired): what each fixes and which
+    patches/        0001–0012, 0014, 0015, 0018–0034 (0013, 0016, 0017 retired): what each fixes and which
                     switch it uses (patches/README.txt: index first)
     run.sh          plays (Play.app runs it, or run it in Terminal); its top lists its options and every
                     variable, with its default and its patch
@@ -102,7 +142,7 @@ macOS · Metal · Apple GPU
 ---
 
 <details>
-<summary><h2>larp</h2></summary>
+<summary><h2>Licenses and credits</h2></summary>
 
 larp is made by CNF: thanks to them for creating it and doing the heavy lifting; this repository only adds
 what macOS needs on top.
@@ -112,13 +152,6 @@ what macOS needs on top.
 `config/options.ini` and `config/bindings.ini` come from the same release, without its Windows launcher and
 setup scripts. That release's Windows setup downloads DLSS and FSR rather than shipping them; `engine/bin/dlss`
 and `engine/bin/fsr` keep the earlier release's copies, the same versions it pins (`engine/bin/RUNTIME.txt`).
-
-</details>
-
----
-
-<details>
-<summary><h2>Licenses and credits</h2></summary>
 
 larp is GPL-3.0 (`LICENSE`); the patches and scripts here are under the same licence. larp builds on
 [VIctory](https://github.com/Marvisak/VIctory) and [XCL](https://github.com/ivall/xcl). `engine/bin/` holds

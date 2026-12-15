@@ -75,10 +75,22 @@
 #   LARP_HANDLE_FIX         1                   the frame-stop fix (a handle searched for forever)   patch 0028
 #
 # Speed under Rosetta
-#   LARP_TRAP_FREE          0                   1: the game's console-only instructions replaced before it
+#   LARP_TRAP_FREE          1                   the game's console-only instructions replaced before it
 #                                               runs: no exception for each (about 1,500 a frame)    patch 0025
-#   LARP_WIDE_COPY          0                   1: larp's reads of game memory in 16-byte moves (Rosetta
-#                                               runs the one-instruction copy a byte at a time)      patch 0026
+#   LARP_FENCE_WAIT         sleep               with 0025: the game's fence waits sleep 50 us a round
+#                                               (count: spin and count; spin: as 0025 has them)      patch 0033
+#   LARP_WIDE_COPY          0                   1: larp's reads of game memory in 16-byte moves (with it
+#                                               the speed-up loaded textures late)                   patch 0026
+#   LARP_SSE4A_FREE         1                   the game's 19 SSE4a insertq replaced before it runs: no
+#                                               exception for each (230 to 1,600 a second)           patch 0029
+#
+# Scheduling (the console's cores and units on a Mac's)
+#   LARP_HW_FIRST           1                   larp's stand-ins for the console's hardware ahead of
+#                                               the game's job workers (0: the default priority)     patch 0031
+#   LARP_TITLE_PRIORITY     flat                the game's threads at one priority, time-critical ones
+#                                               above (title: as the game asks)                      patch 0032
+#   LARP_APU_ASYNC          1                   Opus decoded on a thread of its own, as the console's
+#                                               unit does (0: inside the game's call)                patch 0034
 #
 # Memory
 #   LARP_CARD_BUDGET_MB     30% of RAM          GPU-side memory larp keeps (7,372 MB on 24 GB; 14,745
@@ -338,11 +350,12 @@ if [ "${LARP_STOCK:-0}" != 1 ] && [ -f "$macos/larp-mac.exe" ]; then
   # value should run the same here. Left unset.
   # Rosetta has none of the console processor's own instructions: each was an exception, about 1,500 a
   # frame in the world, all through one thread of Rosetta's. They are replaced before the title runs
-  # (engine/macos/patches/0025): 12.4 to 16.1 frames a second in one place on an M5. Off unless set: once a
-  # fanless M5 is warm the frames it adds cost every core its speed (engine/macos/patches/README.txt).
-  export LARP_TRAP_FREE="${LARP_TRAP_FREE:-0}"
+  # (engine/macos/patches/0025): 12.4 to 16.1 frames a second in one place on an M5. On unless set to 0,
+  # with 0031 to 0034, which keep sound and streaming whole when a fanless Mac is throttled (patches/README.txt).
+  export LARP_TRAP_FREE="${LARP_TRAP_FREE:-1}"
   # The layer's copies of title memory (48 MB a frame) in 16-byte moves; Rosetta runs `rep movsb` a byte
-  # at a time (engine/macos/patches/0026): 3 ms of a 65 ms frame on an M5. Off unless set, with 0025.
+  # at a time (engine/macos/patches/0026): 3 ms of a 65 ms frame on an M5. Off unless set: with it on, the
+  # speed-up loaded textures late.
   export LARP_WIDE_COPY="${LARP_WIDE_COPY:-0}"
   # D3DMetal takes longer over the world's first submissions than the title's 30-second watchdog
   # allows (the title then ends itself with a write to address 0): the layer keeps it fed.

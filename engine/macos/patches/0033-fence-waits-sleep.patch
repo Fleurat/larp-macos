@@ -1,0 +1,183 @@
+Local (macOS): with the 0025 speed-up on, the title's wait for a fence's value sleeps 50 microseconds a round
+instead of spinning. Switch: LARP_FENCE_WAIT=spin (0025's spin), count (the spin, its rounds counted).
+
+The title waits for a fence in two loops: monitorx, read the fence, mwaitx with a timer, read it again, Sleep(0).
+On the console mwaitx sleeps the hardware thread until the fence's line is written; under Rosetta each monitorx and
+mwaitx was an exception and the thread was blocked in it. 0025 makes mwaitx a pause, so the loop went round at once,
+runnable and burning a core's power. Each mwaitx and the read after it is now a call that sleeps, then reads. With the
+speed-up on, the windows with a frame over twice the median fell from about a third to about a fifth.
+---
+diff --git a/apps/larp/src/fence_wait.rs b/apps/larp/src/fence_wait.rs
+new file mode 100644
+index 0000000..f5e0dcd
+--- /dev/null
++++ b/apps/larp/src/fence_wait.rs
+@@ -0,0 +1,144 @@
++//! larp-macos patch 0033: with the speed-up on (patch 0025), the title's wait for a fence's value sleeps
++//! instead of spinning (`LARP_FENCE_WAIT=count` keeps 0025's `pause` and counts the rounds;
++//! `spin` leaves 0025's as it is).
++//!
++//! The title waits for a fence's value in two loops (title+0x4fb0bd0, +0x4fb0d21): `monitorx` on the fence,
++//! read it, `mwaitx` with a timer, read it again, then `Sleep(0)` and round. On the console `mwaitx` puts the
++//! hardware thread to sleep until the fence's line is written or the timer runs out. Under Rosetta each
++//! `monitorx` and `mwaitx` was an exception, the waiting thread blocked in it (0025's reason). 0025 makes
++//! `mwaitx` a `pause`: the loop then yields with `Sleep(0)` and goes round at once, runnable all the while,
++//! burning a core's power whenever nothing else wants it and a context switch each round. Here each `mwaitx`
++//! (with the read of the fence after it) becomes a call that sleeps 50 microseconds and then reads the fence:
++//! a wait, as on the console, at a twentieth of a millisecond.
++
++use std::sync::OnceLock;
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::time::Instant;
++
++/// The build the places were read from (the title's hash, as 0025's).
++const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
++/// The two `mwaitx`, each with the read of the fence after it.
++const SITES: [usize; 2] = [0x4fb_0c00, 0x4fb_0d52];
++/// What 0025 leaves there: `pause`, a one-byte no-op, `mov rdx, [rdi]`.
++const AFTER_0025: [u8; 6] = [0xf3, 0x90, 0x90, 0x48, 0x8b, 0x17];
++/// The sleep of a round, in microseconds.
++const SLEEP_US: u64 = 50;
++
++#[derive(Clone, Copy, PartialEq)]
++enum Mode {
++    Sleep,
++    Count,
++}
++
++static MODE: OnceLock<Mode> = OnceLock::new();
++static ROUNDS: AtomicU64 = AtomicU64::new(0);
++static START: OnceLock<Instant> = OnceLock::new();
++static NEXT_REPORT: AtomicU64 = AtomicU64::new(60);
++
++// The call's target: the title's registers kept (all but rdx, which gets the fence as the displaced read did;
++// the flags are set again by the compare after it), the stack aligned for the Rust function.
++core::arch::global_asm!(
++    ".globl larp_fence_wait_entry",
++    "larp_fence_wait_entry:",
++    "push rbp",
++    "mov rbp, rsp",
++    "push rax",
++    "push rcx",
++    "push rdx",
++    "push r8",
++    "push r9",
++    "push r10",
++    "push r11",
++    "and rsp, -16",
++    "sub rsp, 0x80",
++    "movdqu [rsp + 0x20], xmm0",
++    "movdqu [rsp + 0x30], xmm1",
++    "movdqu [rsp + 0x40], xmm2",
++    "movdqu [rsp + 0x50], xmm3",
++    "movdqu [rsp + 0x60], xmm4",
++    "movdqu [rsp + 0x70], xmm5",
++    "call {round}",
++    "movdqu xmm0, [rsp + 0x20]",
++    "movdqu xmm1, [rsp + 0x30]",
++    "movdqu xmm2, [rsp + 0x40]",
++    "movdqu xmm3, [rsp + 0x50]",
++    "movdqu xmm4, [rsp + 0x60]",
++    "movdqu xmm5, [rsp + 0x70]",
++    "lea rsp, [rbp - 56]",
++    "pop r11",
++    "pop r10",
++    "pop r9",
++    "pop r8",
++    "pop rdx",
++    "pop rcx",
++    "pop rax",
++    "pop rbp",
++    "mov rdx, qword ptr [rdi]",
++    "ret",
++    round = sym round,
++);
++
++unsafe extern "C" {
++    fn larp_fence_wait_entry();
++}
++
++/// One round of the title's wait: counted, and slept unless only counting.
++extern "system" fn round() {
++    ROUNDS.fetch_add(1, Relaxed);
++    if MODE.get() == Some(&Mode::Sleep) {
++        let timeval: [u64; 2] = [0, SLEEP_US];
++        // SAFETY: select_nocancel(0, NULL, NULL, NULL, &timeval) (BSD 407), which only sleeps; `syscall`
++        // clobbers rcx and r11, and rdx may come back changed.
++        unsafe {
++            core::arch::asm!("syscall", inlateout("rax") 0x0200_0000u64 + 407 => _, in("rdi") 0u64, in("rsi") 0u64,
++                inlateout("rdx") 0u64 => _, in("r10") 0u64, in("r8") timeval.as_ptr(), lateout("rcx") _,
++                lateout("r11") _, options(nostack));
++        }
++    } else {
++        core::hint::spin_loop();
++    }
++    let Some(start) = START.get() else { return };
++    let secs = start.elapsed().as_secs();
++    let next = NEXT_REPORT.load(Relaxed);
++    if secs >= next && NEXT_REPORT.compare_exchange(next, secs + 60, Relaxed, Relaxed).is_ok() {
++        let window = (secs + 60 - next).max(1);
++        let rounds = ROUNDS.swap(0, Relaxed);
++        let how = if MODE.get() == Some(&Mode::Sleep) { "each slept" } else { "each spun (counted only)" };
++        tracing::debug!("fence waits (patch 0033) over {window} s: {:.0} rounds a second, {how}", rounds as f64 / window as f64);
++    }
++}
++
++/// Puts the call in place of 0025's `pause` at both waits, if 0025 replaced them in this build.
++pub fn install(blake3_hex: &str, base: usize) {
++    let mode = match std::env::var("LARP_FENCE_WAIT").as_deref().map(str::trim) {
++        Ok("spin") => {
++            println!("fence waits: 0025's spin kept (LARP_FENCE_WAIT=spin)");
++            return;
++        }
++        Ok("count") => Mode::Count,
++        _ => Mode::Sleep,
++    };
++    if blake3_hex != BUILD {
++        println!("fence waits: another build than the one the places were read from; left as they are");
++        return;
++    }
++    let _ = MODE.set(mode);
++    let _ = START.set(Instant::now());
++    let entry = larp_fence_wait_entry as unsafe extern "C" fn() as usize;
++    let mut stub = vec![0xff, 0x25, 0, 0, 0, 0]; // jmp qword ptr [rip + 0]
++    stub.extend_from_slice(&(entry as u64).to_le_bytes());
++    let mut placed = 0;
++    for rva in SITES {
++        // SAFETY: this build's bytes as 0025 left them, compared before the write: the `pause` and no-op and the
++        // read after them, which no branch enters but at the first; the call does what they did, and sleeps.
++        match unsafe { larp_loader::call_stub(base + rva, &AFTER_0025, &stub) } {
++            Ok(()) => placed += 1,
++            Err(e) => tracing::debug!("fence waits: title+{rva:#x} left as it is: {e}"),
++        }
++    }
++    match (placed, mode) {
++        (0, _) => println!("fence waits: not replaced (the speed-up is off: they trap as before)"),
++        (n, Mode::Sleep) => println!("fence waits: {n} of 2 sleep {SLEEP_US} us a round instead of spinning (patch 0033)"),
++        (n, Mode::Count) => println!("fence waits: {n} of 2 counted, still spinning (patch 0033, LARP_FENCE_WAIT=count)"),
++    }
++}
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index 2f06ebb..c1e00fe 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -7,6 +7,7 @@ mod agility;
+ mod census;
+ mod console_free;
+ mod sse4a_free;
++mod fence_wait;
+ mod copyback;
+ mod handle_table;
+ mod heap_events;
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+index 9469fc7..740deff 100644
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -192,6 +192,7 @@ pub fn run(
+     // code (`LARP_TRAP_FREE=1`). After every hook above, so it sees the code as they left it.
+     crate::console_free::install(&hash, image.base());
+     crate::sse4a_free::install(&hash, image.base());
++    crate::fence_wait::install(&hash, image.base());
+     let late = LateDlls {
+         host: resolver.host.clone(),
+         title_dir: title_dir.to_owned(),

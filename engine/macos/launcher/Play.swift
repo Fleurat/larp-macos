@@ -127,7 +127,7 @@ final class Launcher: ObservableObject {
     @Published var frameRate = ""          // "" (the in-game menu's), 30, 40, 60: LARP_FRAME_RATE
     @Published var scaling = "aspect"      // LARP_SCALING
     @Published var gameMode = false        // LARP_GAME_MODE
-    @Published var speedUp = false         // LARP_TRAP_FREE and LARP_WIDE_COPY together (patches 0025, 0026)
+    @Published var speedUp = true          // LARP_TRAP_FREE (patch 0025, with 0033); on unless set to 0
     @Published var showAdvanced = false
     // config/options.ini
     @Published var resolution = "default"
@@ -180,7 +180,12 @@ final class Launcher: ObservableObject {
         frameRate = Ini.value(m, "LARP_FRAME_RATE") ?? ""
         scaling = Ini.value(m, "LARP_SCALING") == "stretch" ? "stretch" : "aspect"
         gameMode = Ini.value(m, "LARP_GAME_MODE") == "1"
-        speedUp = Ini.value(m, "LARP_TRAP_FREE") == "1" || Ini.value(m, "LARP_WIDE_COPY") == "1"
+        speedUp = Ini.value(m, "LARP_TRAP_FREE") != "0"
+        // 1.7's experimental switch set LARP_WIDE_COPY with LARP_TRAP_FREE. Since 1.8 the wide copies are a
+        // switch of their own, off (with them the speed-up loaded textures late): the pair is taken back once.
+        if Ini.value(m, "LARP_TRAP_FREE") == "1", Ini.value(m, "LARP_WIDE_COPY") == "1" {
+            Ini.save(Ini.setSwitch(m, "LARP_WIDE_COPY", nil, default: "0"), paths.macosIni)
+        }
         let o = Ini.lines(paths.optionsIni)
         resolution = (Ini.value(o, "resolution") ?? "default").lowercased()
         let budget = (Ini.value(o, "stream_budget") ?? "default").lowercased()
@@ -251,8 +256,7 @@ final class Launcher: ObservableObject {
         m = Ini.setSwitch(m, "LARP_FRAME_RATE", frameRate.isEmpty ? nil : frameRate, default: "")
         m = Ini.setSwitch(m, "LARP_SCALING", scaling == "stretch" ? "stretch" : nil, default: "aspect")
         m = Ini.setSwitch(m, "LARP_GAME_MODE", gameMode ? "1" : nil, default: "0")
-        m = Ini.setSwitch(m, "LARP_TRAP_FREE", speedUp ? "1" : nil, default: "0")
-        m = Ini.setSwitch(m, "LARP_WIDE_COPY", speedUp ? "1" : nil, default: "0")
+        m = Ini.setSwitch(m, "LARP_TRAP_FREE", speedUp ? nil : "0", default: "1")
         Ini.save(m, paths.macosIni)
     }
 
@@ -779,7 +783,7 @@ struct ContentView: View {
             // larp's own cap is its F10 menu's; a launcher may fix it (LARP_FRAME_RATE), as larp's Windows launcher
             // does from options.ini, and the menu then shows it locked.
             Picker(selection: $l.frameRate) {
-                Text("In-game (F10)").tag("")
+                Text("Title (F10 in-game)").tag("")
                 ForEach(["30", "40", "60"], id: \.self) { Text("\($0) (override)").tag($0) }
             } label: {
                 Text("Frame-rate cap"); Text("An override locks the cap in the F10 menu").font(.caption)
@@ -789,11 +793,6 @@ struct ContentView: View {
         }
         .disabled(l.running || l.task != nil)
         Section {
-            // Patches 0025 and 0026 together (LARP_TRAP_FREE, LARP_WIDE_COPY); off unless chosen.
-            Toggle(isOn: $l.speedUp) {
-                Text("Rosetta speed-up (experimental)")
-                Text("Up to 30% higher frame rate. Can cause choppy audio, slow texture loading and freezes on fanless and lower-end Macs.").font(.caption)
-            }.onChange(of: l.speedUp) { l.saveMacos() }
             Toggle(isOn: $l.gameMode) {
                 Text("Game Mode"); Text(s["game_mode_tool"] == "1" ? "Forced on while the game runs" : "Needs Xcode").font(.caption)
             }.disabled(s["game_mode_tool"] != "1").onChange(of: l.gameMode) { l.saveMacos() }
@@ -805,6 +804,11 @@ struct ContentView: View {
 
     @ViewBuilder var advancedSection: some View {
         Section(isExpanded: $l.showAdvanced) {
+            // Patch 0025 (LARP_TRAP_FREE, with 0033); on unless turned off.
+            Toggle(isOn: $l.speedUp) {
+                Text("Rosetta speed-up")
+                Text("Up to 30% higher frame rate. Turn it off if the game misbehaves on your Mac.").font(.caption)
+            }.onChange(of: l.speedUp) { l.saveMacos() }
             LabeledContent {
                 HStack(spacing: 4) {
                     TextField("", text: $l.streamBudget, prompt: Text("default"))

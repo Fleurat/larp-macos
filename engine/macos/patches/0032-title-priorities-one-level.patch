@@ -1,0 +1,55 @@
+Local (macOS): the title's thread priorities given as one level, normal, except its time-critical threads (its
+sound). Switch: LARP_TITLE_PRIORITY=title (as the title asks).
+
+On the console a thread's priority orders the threads that share a processor: the title places its threads on its
+fourteen with masks, which larp does not pass on (placement.rs). Passed on as asked, its priorities apply across all
+the host's cores at once. With the 0025 speed-up on its job workers (highest) kept the cores busy, and its threads at
+normal priority and below waited for a core about three times as long as with the speed-up off: its streaming and
+sound among them. At one level the host's scheduler shares the cores among them.
+---
+diff --git a/crates/larp-hle/src/modules/placement.rs b/crates/larp-hle/src/modules/placement.rs
+index 76d6a1c..d629d33 100755
+--- a/crates/larp-hle/src/modules/placement.rs
++++ b/crates/larp-hle/src/modules/placement.rs
+@@ -499,6 +499,28 @@ pub extern "system" fn SetThreadGroupAffinity(
+     }
+ }
+ 
++/// larp-macos patch 0032: one priority for all the title's threads except its time-critical ones
++/// (`LARP_TITLE_PRIORITY=title` passes them on as asked).
++///
++/// On the console a thread's priority orders the threads that share a processor: the title places its threads
++/// on its fourteen with masks, which are not passed on here (see the top of this file). Passed on as asked, its
++/// priorities apply across all the host's cores at once. With the speed-up on, its job workers (highest) kept
++/// the cores busy and its threads at normal priority and below waited for a core 3.5 cores' worth of time,
++/// against 1.2 with the speed-up off. At one level the host's scheduler shares the
++/// cores among them; the time-critical threads (its sound) stay above.
++pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
++    const TIME_CRITICAL: i32 = 15;
++    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
++    let flat = !std::env::var("LARP_TITLE_PRIORITY").is_ok_and(|v| v.trim() == "title");
++    let given = if flat && priority != TIME_CRITICAL { 0 } else { priority };
++    static SEEN: AtomicU64 = AtomicU64::new(0);
++    let bit = 1u64 << (priority.clamp(-31, 31) + 31) as u32;
++    if SEEN.fetch_or(bit, Relaxed) & bit == 0 {
++        tracing::info!("title thread priority {priority} asked, {given} set (patch 0032)");
++    }
++    set(thread, given)
++}
++
+ pub(crate) fn module() -> HleModule {
+     HleModule {
+         name: "placement",
+@@ -508,6 +530,11 @@ pub(crate) fn module() -> HleModule {
+             "api-ms-win-core-processtopology-*",
+             "api-ms-win-core-processthreads-*",
+         ],
+-        exports: vec![hle_export!(SetThreadGroupAffinity), hle_export!(SetThreadAffinityMask), hle_export!(CreateThread)],
++        exports: vec![
++            hle_export!(SetThreadGroupAffinity),
++            hle_export!(SetThreadAffinityMask),
++            hle_export!(CreateThread),
++            hle_export!(SetThreadPriority),
++        ],
+     }
+ }

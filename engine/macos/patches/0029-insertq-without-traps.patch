@@ -1,0 +1,119 @@
+Local (macOS): the game's 19 SSE4a `insertq` instructions replaced before it runs, so none raises an exception.
+Switch: LARP_SSE4A_FREE=0 (leaves them to trap).
+
+The game was built for the console's processor, which has AMD's SSE4a; Rosetta does not. Each `insertq` raised an
+illegal-instruction exception that larp's loader emulated, through the single thread Rosetta gives a process for
+exceptions: 230 to 1,600 a second in the world. All 19 (in 13 functions) are the immediate form with whole-byte
+fields: one to three bytes of the source register go into the destination's low quadword at a byte offset, its
+high quadword unchanged. Each becomes a call to a stub (movd, then pinsrw or pinsrb, and pextrb for a third byte)
+that leaves every other register and the flags as they were. The stubs were compared under Rosetta with the
+loader's emulation: 76,000 runs (19 stubs, two flag patterns, 2,000 random values), all the same. The places and
+bytes are those of build 1.0.2.1, named by its hash; the bytes are compared before anything is written, and any
+other build is left as it is.
+---
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index 0604cf4..2f06ebb 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -6,6 +6,7 @@
+ mod agility;
+ mod census;
+ mod console_free;
++mod sse4a_free;
+ mod copyback;
+ mod handle_table;
+ mod heap_events;
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+index c7cc92a..9469fc7 100644
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -191,6 +191,7 @@ pub fn run(
+     // Local (macOS): the title's console-only instructions that trap under Rosetta, taken out of its
+     // code (`LARP_TRAP_FREE=1`). After every hook above, so it sees the code as they left it.
+     crate::console_free::install(&hash, image.base());
++    crate::sse4a_free::install(&hash, image.base());
+     let late = LateDlls {
+         host: resolver.host.clone(),
+         title_dir: title_dir.to_owned(),
+diff --git a/apps/larp/src/sse4a_free.rs b/apps/larp/src/sse4a_free.rs
+new file mode 100644
+index 0000000..99ab4c0
+--- /dev/null
++++ b/apps/larp/src/sse4a_free.rs
+@@ -0,0 +1,76 @@
++//! larp-macos patch 0029: the title's SSE4a `insertq`, taken out of its code before it runs
++//! (`LARP_SSE4A_FREE=0` leaves them).
++//!
++//! The title was compiled for the console's processor and has 19 `insertq` (in 13 functions). Rosetta has no
++//! SSE4a: each raises an illegal-instruction exception, which the loader's handler emulates
++//! (`larp_loader`'s `console_insn`), through the process's one exception thread; in the world they came at
++//! 230 to 1,600 a second. Every one here is the immediate form with whole-byte fields: one to
++//! three bytes of the source register's low end go into the destination's low quadword at a byte offset, its
++//! high quadword as it was (the loader's emulation does the same).
++//!
++//! Each becomes a call to a stub (`larp_loader::call_stub`): `push rax`, `movd eax` from the source, `pinsrw`
++//! or `pinsrb` into the destination (and `pextrb` for a third byte), `pop rax`. None of them touches the
++//! flags, and the inserts change only the elements they write, as the emulation does. The stubs were
++//! checked under Rosetta against the emulation's formula: 76,000 runs (19 stubs, two flag patterns, 2,000
++//! random values), every register and flag the same. The addresses and bytes are those of one build (its
++//! hash); the bytes are compared before anything is written.
++
++/// The build the addresses below were read from.
++const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
++
++struct Site {
++    rva: usize,
++    /// The `insertq` as the title has it.
++    original: &'static [u8],
++    /// The stub's instructions; `ret` is added after them.
++    body: &'static [u8],
++}
++
++#[rustfmt::skip]
++const SITES: [Site; 19] = [
++    Site { rva: 0x27c8f2, original: &[242, 68, 15, 120, 207, 8, 0], body: &[80, 102, 15, 126, 248, 102, 68, 15, 58, 32, 200, 0, 88] }, // insertq xmm9, xmm7, 8, 0
++    Site { rva: 0x27e9f1, original: &[242, 68, 15, 120, 199, 24, 0], body: &[80, 102, 15, 126, 248, 102, 68, 15, 196, 192, 0, 102, 15, 58, 20, 248, 2, 102, 68, 15, 58, 32, 192, 2, 88] }, // insertq xmm8, xmm7, 24, 0
++    Site { rva: 0x2e7ff1, original: &[242, 15, 120, 193, 16, 16], body: &[80, 102, 15, 126, 200, 102, 15, 196, 192, 1, 88] }, // insertq xmm0, xmm1, 16, 16
++    Site { rva: 0x7f1ac9, original: &[242, 69, 15, 120, 220, 16, 16], body: &[80, 102, 68, 15, 126, 224, 102, 68, 15, 196, 216, 1, 88] }, // insertq xmm11, xmm12, 16, 16
++    Site { rva: 0x7f1b29, original: &[242, 15, 120, 227, 16, 16], body: &[80, 102, 15, 126, 216, 102, 15, 196, 224, 1, 88] }, // insertq xmm4, xmm3, 16, 16
++    Site { rva: 0x7f1b38, original: &[242, 15, 120, 235, 16, 16], body: &[80, 102, 15, 126, 216, 102, 15, 196, 232, 1, 88] }, // insertq xmm5, xmm3, 16, 16
++    Site { rva: 0x7f1b44, original: &[242, 15, 120, 243, 16, 16], body: &[80, 102, 15, 126, 216, 102, 15, 196, 240, 1, 88] }, // insertq xmm6, xmm3, 16, 16
++    Site { rva: 0xf75fb3, original: &[242, 69, 15, 120, 245, 16, 16], body: &[80, 102, 68, 15, 126, 232, 102, 68, 15, 196, 240, 1, 88] }, // insertq xmm14, xmm13, 16, 16
++    Site { rva: 0xf762b7, original: &[242, 69, 15, 120, 245, 16, 16], body: &[80, 102, 68, 15, 126, 232, 102, 68, 15, 196, 240, 1, 88] }, // insertq xmm14, xmm13, 16, 16
++    Site { rva: 0xf765b5, original: &[242, 69, 15, 120, 245, 16, 16], body: &[80, 102, 68, 15, 126, 232, 102, 68, 15, 196, 240, 1, 88] }, // insertq xmm14, xmm13, 16, 16
++    Site { rva: 0xf768b0, original: &[242, 69, 15, 120, 245, 16, 16], body: &[80, 102, 68, 15, 126, 232, 102, 68, 15, 196, 240, 1, 88] }, // insertq xmm14, xmm13, 16, 16
++    Site { rva: 0x269dcb2, original: &[242, 15, 120, 229, 16, 48], body: &[80, 102, 15, 126, 232, 102, 15, 196, 224, 3, 88] }, // insertq xmm4, xmm5, 16, 48
++    Site { rva: 0x32bc150, original: &[242, 15, 120, 194, 16, 16], body: &[80, 102, 15, 126, 208, 102, 15, 196, 192, 1, 88] }, // insertq xmm0, xmm2, 16, 16
++    Site { rva: 0x43d440e, original: &[242, 15, 120, 192, 8, 8], body: &[80, 102, 15, 126, 192, 102, 15, 58, 32, 192, 1, 88] }, // insertq xmm0, xmm0, 8, 8
++    Site { rva: 0x43d491b, original: &[242, 15, 120, 192, 8, 8], body: &[80, 102, 15, 126, 192, 102, 15, 58, 32, 192, 1, 88] }, // insertq xmm0, xmm0, 8, 8
++    Site { rva: 0x455bac7, original: &[242, 15, 120, 201, 8, 16], body: &[80, 102, 15, 126, 200, 102, 15, 58, 32, 200, 2, 88] }, // insertq xmm1, xmm1, 8, 16
++    Site { rva: 0x5084782, original: &[242, 15, 120, 192, 8, 24], body: &[80, 102, 15, 126, 192, 102, 15, 58, 32, 192, 3, 88] }, // insertq xmm0, xmm0, 8, 24
++    Site { rva: 0x546d4a2, original: &[242, 15, 120, 192, 8, 24], body: &[80, 102, 15, 126, 192, 102, 15, 58, 32, 192, 3, 88] }, // insertq xmm0, xmm0, 8, 24
++    Site { rva: 0x55b1811, original: &[242, 15, 120, 201, 8, 24], body: &[80, 102, 15, 126, 200, 102, 15, 58, 32, 200, 3, 88] }, // insertq xmm1, xmm1, 8, 24
++];
++
++/// Replaces the title's `insertq` at `base`, if it is the build they were read from and `LARP_SSE4A_FREE` is
++/// not 0. Call before the title runs.
++pub fn install(blake3_hex: &str, base: usize) {
++    if std::env::var("LARP_SSE4A_FREE").is_ok_and(|v| v.trim() == "0") {
++        println!("SSE4a: insertq left to trap (LARP_SSE4A_FREE=0)");
++        return;
++    }
++    if blake3_hex != BUILD {
++        println!("SSE4a: another build than the one the places were read from; insertq traps as before");
++        return;
++    }
++    let mut replaced = 0;
++    for site in &SITES {
++        let mut stub = site.body.to_vec();
++        stub.push(0xC3);
++        // SAFETY: this build's bytes, compared before the write: one whole instruction of six or seven bytes that
++        // no branch enters but at its first; the stub does what it did and keeps every other register and the
++        // flags; no title code runs yet.
++        match unsafe { larp_loader::call_stub(base + site.rva, site.original, &stub) } {
++            Ok(()) => replaced += 1,
++            Err(e) => tracing::warn!("SSE4a: the insertq at title+{:#x} not replaced: {e}; it traps as before", site.rva),
++        }
++    }
++    println!("SSE4a: {replaced} of {} insertq replaced before the game runs (patch 0029)", SITES.len());
++}

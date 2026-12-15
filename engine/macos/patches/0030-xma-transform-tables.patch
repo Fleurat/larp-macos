@@ -1,0 +1,83 @@
+Local (macOS): the XMA decoder's inverse transform takes its twiddle factors from a table made once per block size,
+and its scratch space from the stack. Always on.
+
+The transform evaluated 2n sin_cos for every block of n samples and channel, and allocated two buffers each time;
+under Rosetta those calls were most of the transform's time. The table holds the same values, made by the same
+expressions, so the output is the same bit for bit (12,000 transforms compared). Under CrossOver the transform is
+3.8 to 3.9 times faster (7.9 to 2.1 microseconds for a 512-sample block); in the world, larp's XMA decoder thread
+takes about a quarter less CPU per audio frame.
+---
+diff --git a/crates/larp-formats/src/xma.rs b/crates/larp-formats/src/xma.rs
+index 2e54b6b..83efe85 100644
+--- a/crates/larp-formats/src/xma.rs
++++ b/crates/larp-formats/src/xma.rs
+@@ -279,6 +279,31 @@ fn log2(v: usize) -> u32 {
+ 
+ // The inverse transform.
+ 
++/// The transform's twiddles for one size `n`, as `(sin, cos)`: made once per
++/// size from the expressions the transform used to evaluate on every call, so
++/// the values, and the output, are the same. Evaluated per call they were 2n
++/// `sin_cos` per block and channel, most of the transform's time under Rosetta.
++struct Twiddles {
++    pre: Box<[(f64, f64)]>,
++    post: Box<[(f64, f64)]>,
++}
++
++impl Twiddles {
++    fn new(n: usize) -> Self {
++        let m = n / 2;
++        Self {
++            pre: (0..m).map(|k| (-std::f64::consts::PI * k as f64 / n as f64).sin_cos()).collect(),
++            post: (0..m).map(|k| (-std::f64::consts::PI * (4 * k + 1) as f64 / (4 * n) as f64).sin_cos()).collect(),
++        }
++    }
++}
++
++/// The twiddles for a power-of-two `n` up to 4096, made on first use.
++fn twiddles(n: usize) -> Option<&'static Twiddles> {
++    static TABLES: [std::sync::OnceLock<Twiddles>; 13] = [const { std::sync::OnceLock::new() }; 13];
++    (n.is_power_of_two() && n <= 4096).then(|| TABLES[log2(n) as usize].get_or_init(|| Twiddles::new(n)))
++}
++
+ /// Half-length inverse MDCT as FFmpeg defines it (`av_tx` MDCT, inverse):
+ /// `n` coefficients to the middle `n` samples of the 2n-sample window,
+ /// negated and scaled by `scale`. Computed as a DCT-IV through an
+@@ -286,16 +311,32 @@ fn log2(v: usize) -> u32 {
+ fn imdct_half(input: &[f32], out: &mut [f32], scale: f32) {
+     let n = input.len();
+     let m = n / 2;
+-    let mut re = vec![0f64; m];
+-    let mut im = vec![0f64; m];
++    let made;
++    let tw = match twiddles(n) {
++        Some(tw) => tw,
++        None => {
++            made = Twiddles::new(n);
++            &made
++        }
++    };
++    // Scratch on the stack for the decoder's sizes (blocks up to 512).
++    let (mut re_stack, mut im_stack) = ([0f64; 256], [0f64; 256]);
++    let (mut re_heap, mut im_heap);
++    let (re, im): (&mut [f64], &mut [f64]) = if m <= 256 {
++        (&mut re_stack[..m], &mut im_stack[..m])
++    } else {
++        re_heap = vec![0f64; m];
++        im_heap = vec![0f64; m];
++        (&mut re_heap[..], &mut im_heap[..])
++    };
+     for k in 0..m {
+         let (a, b) = (input[2 * k] as f64, input[n - 1 - 2 * k] as f64);
+-        let (s, c) = (-std::f64::consts::PI * k as f64 / n as f64).sin_cos();
++        let (s, c) = tw.pre[k];
+         (re[k], im[k]) = (a * c - b * s, a * s + b * c);
+     }
+-    fft(&mut re, &mut im);
++    fft(re, im);
+     for k in 0..m {
+-        let (s, c) = (-std::f64::consts::PI * (4 * k + 1) as f64 / (4 * n) as f64).sin_cos();
++        let (s, c) = tw.post[k];
+         let (wr, wi) = (re[k] * c - im[k] * s, re[k] * s + im[k] * c);
+         // DCT-IV: c[2k] = Re, c[n-1-2k] = -Im; output j is c[n-1-j].
+         out[n - 1 - 2 * k] = (wr as f32) * scale;

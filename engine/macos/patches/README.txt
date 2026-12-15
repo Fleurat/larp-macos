@@ -35,13 +35,24 @@ PATCH INDEX (one line each; the notes further down and the top of each file say 
         (the menu waits, not a black loading screen; hover still selects)
   0024  depth of field follows depth, no tile-shaped patches:          (always on)
         (unsigned targets cleared to +inf hold D3D12's value, not 0)
-  0025  the console processor's own instructions without exceptions:   LARP_TRAP_FREE (0)
+  0025  the console processor's own instructions without exceptions:   LARP_TRAP_FREE (1)
         (one function and four waits replaced before the game runs)
   0026  larp's reads of game memory copied in 16-byte moves            LARP_WIDE_COPY (0)
   0027  ray-tracing structures kept when an update grows them:         LARP_RT_COMPACT_ROOM (4096)
         (room in the compacted sizes the game is given)
   0028  no freeze from a handle missing from the game's table:         LARP_HANDLE_FIX (1)
         (skipped for one frame instead of searched for forever)
+  0029  the game's SSE4a insertq without exceptions:                   LARP_SSE4A_FREE (1)
+        (all 19 replaced before the game runs, same results)
+  0030  XMA sound decoding: transform tables made once per size        (always on)
+        (the same sound bit for bit, less CPU)
+  0031  larp's console-hardware threads ahead of the job workers       LARP_HW_FIRST (1)
+        (XMA, storage, the GPU's front end, the spatial stream)
+  0032  the game's thread priorities at one level:                     LARP_TITLE_PRIORITY (flat)
+        (its time-critical ones above; the console's cores were its own)
+  0033  with the speed-up, fence waits sleep instead of spinning       LARP_FENCE_WAIT (sleep)
+  0034  Opus decoded beside the game's audio thread, as on console     LARP_APU_ASYNC (1)
+        (the game takes each result later; never waited for)
 
   Not patches, set in run.sh: D3DM_MTL4=0 (Metal 3; Metal 4 measured slower), D3DM_ENABLE_METALFX=1 (DLSS
   upscaling on MetalFX), LARP_ALIAS_SHARE=1, WINEMSYNC=1, ROSETTA_ADVERTISE_AVX=1. Shader-translation switches
@@ -207,10 +218,10 @@ and leaves any other build as it is. Measured by turning the switch off and on i
 without it, 60 to 64 ms with it (12.4 to 16.1 frames a second) in one place; 113 to 125 ms and 96 to 108 ms in
 a heavier one. 0026: larp copied game memory with one `rep movsb`, which Rosetta runs a byte at a time (2.4 to
 3.1 GB a second where 16-byte moves reach 24 to 100); 48 MB a frame go through it. Worth about 3 ms of a 65 ms
-frame, measured the same way. Both are off unless set. A few minutes into the world a fanless M5 lowers its fast
-cores' clock either way; with the two on the frame rate holds (13 frames a second against 10) and the clock is cut
-further (about 1.5 GHz against 2.3), heard as chopped sound and seen as textures loading late. Not measured on a
-Mac with a fan or more fast cores.
+frame, measured the same way. Until 1.7 both were off unless set: a few minutes into the world a fanless M5 lowers
+its fast cores' clock, and with the two on the sound chopped and textures loaded late. Since 1.8, 0025 is on unless
+set to 0, with 0031 to 0034, which found and removed the causes (below); 0026 stays off unless set: with it on,
+the speed-up still loaded textures late.
 
 0027: the game asks for a ray-tracing structure's compacted size after its build, makes the compaction's place
 that size, updates the structure and then compacts it. On D3DMetal 4.0b4 the size after an update is at times
@@ -233,6 +244,33 @@ view and frame (logged) instead of searched for forever; the emptier claims and 
 adds and empties only when no finish job is counted; an emptying and a view's searches never overlap. Measured with
 the emptier's window held open 2 ms each time: about 6,000 emptyings and 12,000 views, nothing counted in, no
 handle skipped. The freeze itself was not reproduced on the Mac it was tested on.
+
+0029: the game uses AMD's SSE4a `insertq` in 19 places (13 functions), which Rosetta does not have: each raised an
+exception that larp's loader emulated, through Rosetta's single thread for exceptions, 230 to 1,600 a second in the
+world. All 19 are now replaced before the game runs by a call to a stub of plain instructions that does the same;
+compared under Rosetta with the loader's emulation over 76,000 runs, every register and flag the same. The places
+are read from build 1.0.2.1 (named by its hash) and their bytes are compared before anything is written. Tested in
+play with 0025 and 0026 on; it does not depend on them. LARP_SSE4A_FREE=0 leaves the instructions to trap.
+
+0030: the XMA decoder computed its inverse transform's twiddle factors anew for every block and channel, 2n sin_cos
+for a block of n samples, which Rosetta runs slowly. They now come from a table made once per block size by the same
+expressions, so the decoded sound is the same bit for bit (12,000 transforms compared). The transform runs 3.8 to
+3.9 times faster under CrossOver; in the world larp's XMA decoder thread takes about a quarter less CPU per audio
+frame.
+
+0031 to 0034 are about where the game's work runs on a Mac. The console gives the game fourteen processors of
+seven cores and units of its own for audio, decompression and the GPU's front end; on a Mac all of it shares
+the same cores, and the game's thread priorities, meant to order the threads of one core, rank everything against
+everything. The speed-up (0025) made that visible: with the traps gone the game's job workers kept every core busy.
+0031: larp's threads that stand in for the console's units (XMA, storage, the GPU's front end, the spatial stream)
+start ahead of the job workers and behind the game's real-time audio; they had waited for a core up to several times
+their own CPU time. 0032: the game's threads run at one priority, its time-critical ones above, so that its own
+streaming and audio threads are not starved by its job workers; on the console those had cores of their own. 0033:
+with the speed-up the game's fence waits sleep instead of spinning, as mwaitx sleeps on the console: fewer long
+frames. 0034: Opus packets are decoded on a thread of larp's, as the console's audio unit decodes them, instead of
+inside the game's call on its real-time audio thread, which a throttled fast core could no longer carry (the game
+takes each result about 4 ms later and never waited for one). Measured together on a fanless M5 with the speed-up
+on: sound and texture streaming held under heavy throttling.
 
 UPDATING LARP (maintainers; not for players, the README tells them to leave engine/larp/ alone)
 
